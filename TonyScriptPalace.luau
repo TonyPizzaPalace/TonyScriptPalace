@@ -927,6 +927,452 @@ local function loadConfig(name)
 end
 
 --#endregion config-system
+--#region hover-info
+-- Hover Info: point at a Toon and a card shows what it has (names, Toon icon, trinkets, tapes, items, stealth, stamina, hearts, ability + cooldown).
+-- The card is read live from the Toon's own model, so nothing here talks to the server. It is one function with its own local space,
+-- because the main chunk has no locals left. The menu sections live in buildESPPage (ESP tab, Players group).
+-- Where everything comes from:
+--   names       Players service (the model is named after the username)       Toon icon   model.Config.Icon (Decal)
+--   trinkets    model.Trinkets.Trinket1/2  ->  ReplicatedStorage.TrinketData[name].Icon
+--   items       model.Inventory.Slot1-3    ->  ReplicatedStorage.ItemModules[name].Icon
+--   tapes       Workspace.Info.PlayerStats[name].SurvivalPoints
+--   stealth     model.Stats.Stealth, stars = stealth / 5 + 1 (the game's own formula)       stamina  Stats.CurrentStamina / Stats.Stamina
+--   hearts      Stats.Health (or Humanoid) out of Humanoid.MaxHealth. Broken heart = Stats.MainCharacter, extra hearts = BonusHearts attribute,
+--               shield hearts = ShieldHearts attribute. The game draws them in that order: broken, normal, extra, shield.
+--   ability     ReplicatedStorage.SharedData.TowerData[ModuleName]: ActiveAbility + AbilityIcon. Cooldown = model.Abilities.Ability1.CurrentCooldown
+Features.hoverinfo = (function()
+    local HI = {
+        Enabled = false, Self = false, ThroughWalls = true,
+        Anchor = "On Toon", Scale = 1,
+        UseColor = false, Color = C(255, 255, 255),      -- off = same color as the Toons ESP
+        Hearts = "Fancy", EmptyHearts = false,
+        Show = { Name = true, Username = true, Icon = true, Trinkets = true, Tapes = true, Items = true, Stealth = true, Stamina = true, Health = true, Ability = true },
+    }
+    local ANCHORS = { "On Toon", "Above Toon", "At Cursor" }
+    local HEART_STYLES = { "Fancy", "Simple" }
+    local ART = {
+        Tape = "rbxassetid://89728211828595", Star = "rbxassetid://443789987",
+        Normal = "rbxassetid://111645878549081", Broken = "rbxassetid://16791471338", Shield = "rbxassetid://121908174722814",
+        Extra = "rbxassetid://116871683492853", Simple = "rbxassetid://241778280",
+    }
+    local FONT = Enum.Font.FredokaOne
+    local MAX_HEARTS = 8     -- the game's own heart row stops at 8
+    local RS = ReplicatedStorage
+
+    ------------------------------------------------------------------
+    -- reading a Toon
+    ------------------------------------------------------------------
+    local function at(root, ...)
+        local o = root
+        for _, n in ipairs({ ... }) do o = o and o:FindFirstChild(n) end
+        return o
+    end
+    local modCache = setmetatable({}, { __mode = "k" })
+    local function moduleData(m)
+        if not (m and m:IsA("ModuleScript")) then return nil end
+        local c = modCache[m]
+        if c == nil then
+            local ok, d = pcall(require, m)
+            c = (ok and type(d) == "table") and d or false
+            modCache[m] = c
+        end
+        return c or nil
+    end
+    local function iconIn(folder, name)
+        local d = moduleData(folder and folder:FindFirstChild(name))
+        local i = d and d.Icon
+        return (type(i) == "string" and i ~= "") and i or nil
+    end
+    local function valName(v)        -- a name from a StringValue or a plain value; "" and "None" mean nothing
+        if typeof(v) == "Instance" and v:IsA("ValueBase") then v = v.Value end
+        if type(v) == "string" and v ~= "" and v ~= "None" then return v end
+        return nil
+    end
+    local function numv(v)
+        if typeof(v) == "Instance" and v:IsA("ValueBase") then v = v.Value end
+        return tonumber(v)
+    end
+    local function towerFolder() return at(RS, "SharedData", "TowerData") or RS:FindFirstChild("TowerData") end
+    local function playerOf(m)
+        local p = Players:FindFirstChild(m.Name)
+        if p and p:IsA("Player") then return p end
+        for _, pl in ipairs(Players:GetPlayers()) do if pl.DisplayName == m.Name then return pl end end
+        return nil
+    end
+    local function isMe(m) return m == LP.Character or m.Name == LP.Name or m.Name == LP.DisplayName end
+
+    local function read(m)
+        local d = {}
+        local p = playerOf(m)
+        d.user, d.display = p and p.Name or m.Name, p and p.DisplayName or m.Name
+        local cfg = m:FindFirstChild("Config")
+        local ic = cfg and cfg:FindFirstChild("Icon")
+        local img
+        if ic then
+            if ic:IsA("Decal") or ic:IsA("Texture") then img = ic.Texture
+            elseif ic:IsA("ValueBase") then img = tostring(ic.Value) end
+        end
+        if not img or img == "" then local a = m:GetAttribute("Icon"); if type(a) == "string" then img = a end end
+        d.icon = (img and img ~= "") and img or nil
+
+        d.trinkets = {}
+        local tf, tr = RS:FindFirstChild("TrinketData"), m:FindFirstChild("Trinkets")
+        for i = 1, 2 do
+            local n = valName(tr and tr:FindFirstChild("Trinket" .. i)) or valName(m:GetAttribute("EquippedTrinket" .. i))
+            local icn = n and iconIn(tf, n)
+            if icn then d.trinkets[#d.trinkets + 1] = icn end
+        end
+
+        local ps = at(Workspace, "Info", "PlayerStats")
+        local entry = ps and (ps:FindFirstChild(m.Name) or (p and (ps:FindFirstChild(p.Name) or ps:FindFirstChild(p.DisplayName))))
+        d.tapes = entry and numv(entry:FindFirstChild("SurvivalPoints"))
+
+        d.items = {}
+        local inv, itf = m:FindFirstChild("Inventory"), RS:FindFirstChild("ItemModules")
+        for i = 1, 3 do
+            local n = valName(inv and inv:FindFirstChild("Slot" .. i))
+            local icn = n and iconIn(itf, n)
+            if icn then d.items[#d.items + 1] = icn end
+        end
+
+        local st = m:FindFirstChild("Stats")
+        local function stat(n) return st and numv(st:FindFirstChild(n)) end
+        local sl = stat("Stealth")
+        d.stars = sl and math.clamp(sl / 5 + 1, 0, 10)
+        d.stam, d.maxStam = stat("CurrentStamina"), stat("Stamina")
+        local hum = m:FindFirstChildOfClass("Humanoid")
+        d.hp = stat("Health") or (hum and hum.Health)
+        d.maxHp = hum and hum.MaxHealth
+        local mc = st and st:FindFirstChild("MainCharacter")
+        d.mc = mc ~= nil and mc:IsA("ValueBase") and mc.Value == true
+        d.bonus = math.max(0, math.floor(tonumber(m:GetAttribute("BonusHearts")) or 0))
+        d.shield = math.max(0, math.floor(tonumber(m:GetAttribute("ShieldHearts")) or 0))
+
+        local mod = valName(cfg and cfg:FindFirstChild("ModuleName")) or valName(m:GetAttribute("ModuleName")) or valName(cfg and cfg:FindFirstChild("CharacterName"))
+        local tfolder = towerFolder()
+        local td = mod and moduleData(tfolder and tfolder:FindFirstChild(mod))
+        if td and td.ActiveAbility == true and type(td.AbilityIcon) == "string" and td.AbilityIcon ~= "" then
+            d.ability = td.AbilityIcon
+            d.cd = numv(at(m, "Abilities", "Ability1", "CurrentCooldown")) or 0
+        end
+        return d
+    end
+
+    local function heartList(d)
+        local out = {}
+        local maxHp = math.min(MAX_HEARTS, math.floor(math.max(d.maxHp or 0, d.hp or 0) + 0.0001))
+        local full = math.clamp(math.floor((d.hp or 0) + 0.0001), 0, maxHp)
+        if HI.Hearts == "Simple" then          -- only normal hearts, one picture
+            for i = 1, maxHp do
+                if i <= full then out[#out + 1] = { img = ART.Simple }
+                elseif HI.EmptyHearts then out[#out + 1] = { img = ART.Simple, dim = true } end
+            end
+            return out
+        end
+        if d.mc then out[#out + 1] = { img = ART.Broken } end
+        for i = 1, maxHp do
+            if i <= full then out[#out + 1] = { img = ART.Normal }
+            elseif HI.EmptyHearts then out[#out + 1] = { img = ART.Normal, dim = true } end
+        end
+        for _ = 1, d.bonus do if #out < MAX_HEARTS then out[#out + 1] = { img = ART.Extra } end end
+        for _ = 1, d.shield do if #out < MAX_HEARTS then out[#out + 1] = { img = ART.Shield } end end
+        return out
+    end
+
+    local function starList(stars)
+        local out = {}
+        local whole = math.floor(stars + 0.0001)
+        for _ = 1, whole do out[#out + 1] = { img = ART.Star } end
+        local frac = stars - whole
+        if frac >= 0.1 and #out < 10 then out[#out + 1] = { img = ART.Star, frac = frac } end
+        return out
+    end
+
+    ------------------------------------------------------------------
+    -- the card
+    ------------------------------------------------------------------
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "TonyScriptPalaceHoverInfo"; gui.ResetOnSpawn = false; gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 20; gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.Parent = guiParent()
+
+    local panel = Instance.new("Frame")
+    panel.Name = "Card"; panel.BackgroundTransparency = 1; panel.AutomaticSize = Enum.AutomaticSize.XY
+    panel.Size = UDim2.new(); panel.Visible = false; panel.Parent = gui
+    local panelList = Instance.new("UIListLayout")
+    panelList.FillDirection = Enum.FillDirection.Vertical; panelList.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    panelList.SortOrder = Enum.SortOrder.LayoutOrder; panelList.Padding = UDim.new(0, 2); panelList.Parent = panel
+
+    local rowLists = {}
+    local function mkRow(order)
+        local f = Instance.new("Frame")
+        f.BackgroundTransparency = 1; f.AutomaticSize = Enum.AutomaticSize.XY; f.Size = UDim2.new()
+        f.LayoutOrder = order; f.Visible = false
+        local l = Instance.new("UIListLayout")
+        l.FillDirection = Enum.FillDirection.Horizontal; l.VerticalAlignment = Enum.VerticalAlignment.Center
+        l.HorizontalAlignment = Enum.HorizontalAlignment.Center; l.SortOrder = Enum.SortOrder.LayoutOrder
+        l.Padding = UDim.new(0, 3); l.Parent = f
+        rowLists[#rowLists + 1] = l
+        f.Parent = panel
+        return f
+    end
+    local function mkText(parent, order)
+        local t = Instance.new("TextLabel")
+        t.BackgroundTransparency = 1; t.AutomaticSize = Enum.AutomaticSize.XY; t.Size = UDim2.new()
+        t.Font = FONT; t.Text = ""; t.TextStrokeTransparency = 0.15; t.TextStrokeColor3 = BLACK
+        t.LayoutOrder = order; t.Visible = false; t.Parent = parent
+        return t
+    end
+    local function mkIcon(parent, order)
+        local i = Instance.new("ImageLabel")
+        i.BackgroundTransparency = 1; i.ScaleType = Enum.ScaleType.Fit; i.LayoutOrder = order; i.Visible = false; i.Parent = parent
+        return i
+    end
+    -- a row of pictures that grows and shrinks; a picture can be cut off at a fraction of its width (partial stars)
+    local function mkPool(row, base)
+        local pool = { items = {} }
+        function pool.set(list, size)
+            for i, e in ipairs(list) do
+                local it = pool.items[i]
+                if not it then
+                    local f = Instance.new("Frame")
+                    f.BackgroundTransparency = 1; f.LayoutOrder = base + i; f.Parent = row
+                    local im = Instance.new("ImageLabel")
+                    im.BackgroundTransparency = 1; im.ScaleType = Enum.ScaleType.Fit; im.Parent = f
+                    it = { f = f, im = im }
+                    pool.items[i] = it
+                end
+                local frac = e.frac or 1
+                it.f.Size = UDim2.fromOffset(math.max(1, math.floor(size * frac + 0.5)), size)
+                it.f.ClipsDescendants = frac < 1
+                it.im.Size = UDim2.fromOffset(size, size)
+                if it.im.Image ~= e.img then it.im.Image = e.img end
+                it.im.ImageTransparency = e.dim and 0.6 or 0
+                it.im.ImageColor3 = e.dim and Color3.new(0.25, 0.25, 0.25) or WHITE
+                it.f.Visible = true
+            end
+            for i = #list + 1, #pool.items do pool.items[i].f.Visible = false end
+        end
+        return pool
+    end
+
+    local R = {}
+    R.name = mkRow(1);  R.nameText = mkText(R.name, 1); R.nameIcon = mkIcon(R.name, 2)
+    R.trk = mkRow(2);   R.trkPool = mkPool(R.trk, 0)
+    R.tape = mkRow(3);  R.tapeIcon = mkIcon(R.tape, 1); R.tapeText = mkText(R.tape, 2); R.itemPool = mkPool(R.tape, 10)
+    R.stat = mkRow(4);  R.stealthText = mkText(R.stat, 0); R.starPool = mkPool(R.stat, 0); R.stamText = mkText(R.stat, 100)
+    R.hp = mkRow(5);    R.hpPool = mkPool(R.hp, 0)
+    R.ab = mkRow(6);    R.abIcon = mkIcon(R.ab, 1); R.abText = mkText(R.abIcon, 1)
+    R.abText.AutomaticSize = Enum.AutomaticSize.None; R.abText.Size = UDim2.fromScale(1, 1)
+    R.abText.TextXAlignment = Enum.TextXAlignment.Center; R.abText.TextYAlignment = Enum.TextYAlignment.Center
+    local stamPad = Instance.new("UIPadding"); stamPad.Parent = R.stamText
+
+    local function textColor()
+        local c = HI.UseColor and HI.Color or Cfg.Categories.Players.Color
+        if COLOR_MODES[c] then return animColors[c] or WHITE end
+        return c
+    end
+
+    local function render(d)
+        local S = HI.Show
+        local sc = HI.Scale
+        local ts, isz = math.max(8, math.floor(16 * sc + 0.5)), math.max(8, math.floor(20 * sc + 0.5))
+        local col = textColor()
+        local pad = UDim.new(0, math.max(1, math.floor(3 * sc + 0.5)))
+        for _, l in ipairs(rowLists) do l.Padding = pad end
+        panelList.Padding = UDim.new(0, math.max(1, math.floor(2 * sc + 0.5)))
+        local function style(t) t.TextSize = ts; t.TextColor3 = col end
+
+        -- names + Toon icon
+        local nm
+        if S.Name and S.Username then nm = (d.display == d.user) and d.user or (d.display .. " (" .. d.user .. ")")
+        elseif S.Name then nm = d.display
+        elseif S.Username then nm = d.user end
+        local showIcon = S.Icon and d.icon ~= nil
+        R.nameText.Visible = nm ~= nil
+        if nm then R.nameText.Text = nm; style(R.nameText) end
+        R.nameIcon.Visible = showIcon
+        if showIcon then
+            local big = math.floor(isz * 1.2 + 0.5)
+            R.nameIcon.Size = UDim2.fromOffset(big, big)
+            if R.nameIcon.Image ~= d.icon then R.nameIcon.Image = d.icon end
+        end
+        R.name.Visible = nm ~= nil or showIcon
+
+        -- trinkets
+        local tl = {}
+        if S.Trinkets then for _, i in ipairs(d.trinkets) do tl[#tl + 1] = { img = i } end end
+        R.trkPool.set(tl, isz)
+        R.trk.Visible = #tl > 0
+
+        -- tapes + items
+        local showTape = S.Tapes and d.tapes ~= nil
+        R.tapeIcon.Visible, R.tapeText.Visible = showTape, showTape
+        if showTape then
+            R.tapeIcon.Size = UDim2.fromOffset(isz, isz); R.tapeIcon.Image = ART.Tape
+            R.tapeText.Text = tostring(math.floor(d.tapes + 0.5)); style(R.tapeText)
+        end
+        local il = {}
+        if S.Items then for _, i in ipairs(d.items) do il[#il + 1] = { img = i } end end
+        R.itemPool.set(il, isz)
+        R.tape.Visible = showTape or #il > 0
+
+        -- stealth stars + stamina
+        local sl = (S.Stealth and d.stars) and starList(d.stars) or {}
+        R.starPool.set(sl, isz)
+        R.stealthText.Visible = #sl > 0
+        if #sl > 0 then R.stealthText.Text = "Stealth:"; style(R.stealthText) end
+        local showStam = S.Stamina and d.stam ~= nil and d.maxStam ~= nil
+        R.stamText.Visible = showStam
+        if showStam then
+            R.stamText.Text = string.format("Stamina: %d/%d", math.floor(d.stam + 0.5), math.floor(d.maxStam + 0.5)); style(R.stamText)
+            stamPad.PaddingLeft = UDim.new(0, (#sl > 0) and math.floor(6 * sc + 0.5) or 0)
+        end
+        R.stat.Visible = #sl > 0 or showStam
+
+        -- hearts
+        local hl = S.Health and d.hp ~= nil and heartList(d) or {}
+        R.hpPool.set(hl, isz)
+        R.hp.Visible = #hl > 0
+
+        -- ability
+        local showAb = S.Ability and d.ability ~= nil
+        R.abIcon.Visible = showAb
+        R.ab.Visible = showAb
+        if showAb then
+            local big = math.floor(isz * 1.3 + 0.5)
+            R.abIcon.Size = UDim2.fromOffset(big, big)
+            if R.abIcon.Image ~= d.ability then R.abIcon.Image = d.ability end
+            local cd = d.cd or 0
+            R.abIcon.ImageColor3 = cd > 0.05 and Color3.new(0.45, 0.45, 0.45) or WHITE
+            R.abText.Visible = cd > 0.05
+            if cd > 0.05 then R.abText.Text = tostring(math.ceil(cd - 0.05)); R.abText.TextSize = math.floor(big * 0.65); R.abText.TextColor3 = col end
+        end
+    end
+
+    ------------------------------------------------------------------
+    -- finding what the mouse is on
+    ------------------------------------------------------------------
+    local function rootOf(m) return m:FindFirstChild("HumanoidRootPart") or m:FindFirstChild("RootPart") or m.PrimaryPart end
+    local function screenRect(m, cam)         -- on-screen box around the Toon's visible body parts (works for any rig), or nil when it is behind the camera
+        local x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
+        local parts = {}
+        for _, p in ipairs(m:GetChildren()) do
+            if p:IsA("BasePart") and p.Transparency < 0.95 then parts[#parts + 1] = p end
+        end
+        if #parts == 0 then local r = rootOf(m); if r then parts[1] = r end end
+        local any = false
+        for _, p in ipairs(parts) do
+            local cf, h = p.CFrame, p.Size * 0.5
+            for sx = -1, 1, 2 do for sy = -1, 1, 2 do for sz = -1, 1, 2 do
+                local v = cam:WorldToViewportPoint(cf * Vector3.new(h.X * sx, h.Y * sy, h.Z * sz))
+                if v.Z > 0 then
+                    any = true
+                    if v.X < x0 then x0 = v.X end; if v.X > x1 then x1 = v.X end
+                    if v.Y < y0 then y0 = v.Y end; if v.Y > y1 then y1 = v.Y end
+                end
+            end end end
+        end
+        if not any then return nil end
+        return { x0 = x0, y0 = y0, x1 = x1, y1 = y1 }
+    end
+    local function allToons()
+        local out = {}
+        for _, name in ipairs({ "InGamePlayers", "Players" }) do
+            local f = Workspace:FindFirstChild(name)
+            if f and (f:IsA("Folder") or f:IsA("Model")) then
+                for _, m in ipairs(f:GetChildren()) do
+                    if m:IsA("Model") and m:FindFirstChildOfClass("Humanoid") then out[#out + 1] = m end
+                end
+            end
+        end
+        return out
+    end
+    local function blocked(m, cam, list)      -- Hover Through Walls off: something solid between the camera and the Toon
+        local root = rootOf(m)
+        if not root then return false end
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.FilterDescendantsInstances = list
+        rp.IgnoreWater = true
+        local o = cam.CFrame.Position
+        return Workspace:Raycast(o, root.Position - o, rp) ~= nil
+    end
+
+    local api = { Config = HI, ANCHORS = ANCHORS, HEART_STYLES = HEART_STYLES, force = nil, current = nil }
+    local cur
+    local function hide() panel.Visible = false; cur = nil; api.current = nil end
+    local warned = false
+    local function step()
+        if not alive then return end
+        local cam = Workspace.CurrentCamera
+        if not (HI.Enabled and cam) then if panel.Visible then hide() end; return end
+        local mp = UIS:GetMouseLocation()
+        local best, bestRect, bestDist = nil, nil, math.huge
+        local list = allToons()
+        local camPos = cam.CFrame.Position
+        for _, m in ipairs(list) do
+            if api.force == m or (not api.force and (HI.Self or not isMe(m))) then
+                local r = screenRect(m, cam)
+                if r then
+                    local pd = (m == cur) and 10 or 0         -- the one already showing stays a little easier to keep hovering
+                    local hit = api.force == m or (mp.X >= r.x0 - pd and mp.X <= r.x1 + pd and mp.Y >= r.y0 - pd and mp.Y <= r.y1 + pd)
+                    if hit then
+                        local root = rootOf(m)
+                        local dist = root and (root.Position - camPos).Magnitude or 0
+                        if dist < bestDist and (HI.ThroughWalls or api.force or not blocked(m, cam, list)) then best, bestRect, bestDist = m, r, dist end
+                    end
+                end
+            end
+        end
+        if not best then if panel.Visible then hide() end; return end
+        cur = best; api.current = best
+        render(read(best))
+        panel.Visible = true
+        local sz, vp = panel.AbsoluteSize, cam.ViewportSize
+        local pos
+        if HI.Anchor == "At Cursor" then pos = Vector2.new(mp.X + 18, mp.Y + 18)
+        elseif HI.Anchor == "Above Toon" then pos = Vector2.new((bestRect.x0 + bestRect.x1) / 2 - sz.X / 2, bestRect.y0 - 6 - sz.Y)
+        else pos = Vector2.new((bestRect.x0 + bestRect.x1) / 2 - sz.X / 2, (bestRect.y0 + bestRect.y1) / 2 - sz.Y / 2) end
+        panel.Position = UDim2.fromOffset(math.floor(math.clamp(pos.X, 4, math.max(4, vp.X - sz.X - 4))), math.floor(math.clamp(pos.Y, 4, math.max(4, vp.Y - sz.Y - 4))))
+    end
+    connect(RunService.RenderStepped, function()
+        local ok, err = pcall(step)
+        if not ok and not warned then warned = true; warn("[Tony Script Palace Hover Info] " .. tostring(err)) end
+    end)
+
+    ------------------------------------------------------------------
+    -- config + cleanup
+    ------------------------------------------------------------------
+    local function ser(v)
+        if typeof(v) == "Color3" then return hexOf(v) end
+        if type(v) == "table" then local o = {}; for k, x in pairs(v) do o[k] = ser(x) end; return o end
+        return v
+    end
+    local function applyInto(dst, src)
+        for k, v in pairs(src) do
+            if type(v) == "table" then
+                if type(dst[k]) == "table" then applyInto(dst[k], v) end
+            elseif type(v) == "string" then
+                if typeof(dst[k]) == "Color3" or COLOR_MODES[dst[k]] then
+                    local col = colorOf(v)
+                    if col then dst[k] = col elseif COLOR_MODES[v] then dst[k] = v end
+                elseif type(dst[k]) == "string" then dst[k] = v end
+            elseif type(v) == type(dst[k]) then dst[k] = v end
+        end
+    end
+    function api.serialize() return ser(HI) end
+    function api.apply(data)
+        if type(data) ~= "table" then return end
+        applyInto(HI, data)
+        if not table.find(ANCHORS, HI.Anchor) then HI.Anchor = "On Toon" end
+        if not table.find(HEART_STYLES, HI.Hearts) then HI.Hearts = "Fancy" end
+        HI.Scale = math.clamp(tonumber(HI.Scale) or 1, 0.5, 2)
+    end
+    function api.unload() pcall(function() gui:Destroy() end) end
+    return api
+end)()
+--#endregion hover-info
 --#region fun-settings
 ----------------------------------------------------------------------
 -- FUN: MORE SKILL CHECKS  (settings + speed effects. The engine that plays the checks is further down.)
@@ -6017,6 +6463,25 @@ UI.hints = {
     ["Max Highlights"] = "Roblox only allows so many highlights at once. This is the cap.",
     ["Refresh Rate (sec)"] = "How often ESP rescans the map. Lower is snappier and a bit heavier.",
     ["Highlight Myself"] = "Highlights you too, for the self-obsessed.",
+    ["Enable Hover Info"] = "Master switch for the hover card. Off means pointing at Toons does nothing.",
+    ["Hover On Myself"] = "Lets the card show up when you point at your own Toon.",
+    ["Hover Through Walls"] = "On: works even when a wall is in the way. Off: only Toons you could actually see.",
+    ["Card Position"] = "On Toon sits over them, Above Toon sits over their head, At Cursor follows your mouse.",
+    ["Hover Info Size"] = "Scales the text and every icon on the card.",
+    ["Hearts Style"] = "Fancy shows broken, extra and shield hearts. Simple shows normal hearts only.",
+    ["Show Empty Hearts"] = "Also draws the missing hearts, dimmed, so you can see max health.",
+    ["Custom Text Color"] = "Off: the card matches the Toons ESP color. On: it uses the color below.",
+    ["Hover Info Color"] = "Text color for the card when Custom Text Color is on.",
+    ["Show Display Name"] = "Their display name.",
+    ["Show Username"] = "Their real username, in brackets after the display name.",
+    ["Show Toon Icon"] = "The picture of the Toon they are playing.",
+    ["Show Trinkets"] = "Icons for their equipped trinkets.",
+    ["Show Tapes"] = "How many tapes they have.",
+    ["Show Items"] = "Icons for what is in their item slots.",
+    ["Show Stealth"] = "Their stealth, as stars.",
+    ["Show Stamina"] = "Their current and maximum stamina.",
+    ["Show Health"] = "Their hearts.",
+    ["Show Ability"] = "Their active ability icon, with the cooldown on it while it recharges.",
     ["Hide Completed Machines"] = "Finished machines stop glowing, so you only see the ones left.",
     ["Hide Used Doors"] = "Used Trick or Treat doors lose their highlight.",
     ["Force Quit Machine When A Twisted Chases You"] = "Takes you off the machine the moment a Twisted (not Dessa) is chasing you, even mid skill check.",
@@ -6502,6 +6967,34 @@ local function buildESPPage()
         end } } },
     } }
     secs[#secs + 1] = { title = "Toons", controls = { tg("Enabled", cats.Players, "Enabled"), tg("Fill", cats.Players, "Fill"), tg("Highlight Myself", cats.Players, "Self"), cl("Color", cats.Players, "Color", DEF.Categories.Players) } }
+    do   -- Hover Info (engine: the hover-info region, after config-system)
+        local H = Features.hoverinfo
+        local hc = H.Config
+        local function ht(text, tbl, key)
+            return { t = "toggle", text = text, get = function() return tbl[key] end, set = function(v) tbl[key] = v end }
+        end
+        secs[#secs + 1] = { title = "Hover Info", controls = {
+            ht("Enable Hover Info", hc, "Enabled"),
+            { t = "text", text = "Point your mouse at a Toon to see a card with their names, icon, trinkets, tapes, items, stealth, stamina, hearts and ability. The text uses the Toons ESP color unless you pick your own below." },
+            ht("Hover On Myself", hc, "Self"),
+            ht("Hover Through Walls", hc, "ThroughWalls"),
+            { t = "dropdown", text = "Card Position", get = function() return hc.Anchor end,
+                options = function() return H.ANCHORS end, set = function(o) hc.Anchor = o end },
+            { t = "slider", text = "Hover Info Size", min = 0.5, max = 2, dec = 2, get = function() return hc.Scale end, set = function(v) hc.Scale = v end },
+            { t = "dropdown", text = "Hearts Style", get = function() return hc.Hearts end,
+                options = function() return H.HEART_STYLES end, set = function(o) hc.Hearts = o end },
+            ht("Show Empty Hearts", hc, "EmptyHearts"),
+            ht("Custom Text Color", hc, "UseColor"),
+            { t = "color", text = "Hover Info Color", rainbow = true, get = function() return hc.Color end, set = function(v) hc.Color = v end,
+                default = function() return C(255, 255, 255) end },
+        } }
+        secs[#secs + 1] = { title = "Hover Info Details", controls = {
+            ht("Show Display Name", hc.Show, "Name"), ht("Show Username", hc.Show, "Username"), ht("Show Toon Icon", hc.Show, "Icon"),
+            ht("Show Trinkets", hc.Show, "Trinkets"), ht("Show Tapes", hc.Show, "Tapes"), ht("Show Items", hc.Show, "Items"),
+            ht("Show Stealth", hc.Show, "Stealth"), ht("Show Stamina", hc.Show, "Stamina"), ht("Show Health", hc.Show, "Health"),
+            ht("Show Ability", hc.Show, "Ability"),
+        } }
+    end
     local ICH_NAMES = { Mine = "Only Mine", All = "Everyone's" }
     local ICH_MODES = { ["Only Mine"] = "Mine", ["Everyone's"] = "All" }
     local ich = cats.Ichorlings
@@ -13354,6 +13847,7 @@ end
 local ESP_GROUPS = {
     ["General"] = { g = "Basics" },
     ["Toons"] = { g = "Players" },
+    ["Hover Info"] = { g = "Players" }, ["Hover Info Details"] = { g = "Players", r = "Hover Details" },
     ["Ichorlings"] = { g = "Players" },
     ["Twisteds"] = { g = "Twisteds" },
     ["Machines"] = { g = "Objects" }, ["Twisted Gigi's Stash"] = { g = "Objects", r = "Gigi's Stash" }, ["Star Pillows"] = { g = "Objects" },
@@ -14080,6 +14574,7 @@ function Destroy()
     for _, cn in ipairs(guiConns) do pcall(function() cn:Disconnect() end) end
     pcall(ESP.Unload)
     pcall(Features.twistedvis.unload)
+    pcall(Features.hoverinfo.unload)
     pcall(Features.tele.unload)
     pcall(Fun.Unload)
     pcall(SP.Unload)
