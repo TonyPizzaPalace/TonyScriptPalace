@@ -4,8 +4,8 @@
     Made for Dandy's World only, and for the Real executor.
 
     Tabs
-        Gameplay   ESP | Visualizers | Movement | World | Screen | Automation
-        Fun        Customizer | Sound | Skill Checks | Pursuer | Chat | Animations
+        Gameplay   ESP | Visualizers | Movement | Teleportation | World | Screen | Automation
+        Fun        Customizer | Sound | Skill Checks | Pursuer | Chat | Camera | Animations | Character
         Configs
         Options    Appearance | Keybinds
 
@@ -2842,16 +2842,20 @@ do
     -- Uses your ability the moment it is ready (cooldown over), or only when the conditions you picked are met. It presses the ability the way the HUD
     -- button does, so the game still applies its own rules (round only, no use while in the elevator, targeting, ...). Toggle abilities are left alone.
     local HP
-    local aa = { last = 0, wait = 1, denied = 0, pending = nil }
-    local PPC, HIR      -- the game's own press-prediction rules and heal rules (read only)
+    local aa = { last = 0, wait = 1, denied = 0, pending = nil, tgtT = 0, tgtWhy = nil }
+    local PPC, HIR, BA  -- the game's own press-prediction rules and heal rules, and Brusha's ability module (all read only)
     -- The checks the game's own PressPredictor makes before a press goes out. They mirror what the server enforces, so they are the best "will this work right now"
     -- the client has. Returns the reason it can't be used, or nil. What the client can NOT see: whether a target exists / line of sight / being in range of something.
-    -- The server alone decides those, so they are handled by noticing refusals (see below).
+    -- The server alone decides those, so they are handled by noticing refusals (see below). The one exception is Brusha: her ability asks the game's own
+    -- FindNearestMachine (range 10, line of sight, machine not finished, not already painted), which is what the server asks too, so that is checked here.
     local function whyNot(ch)
         local Info = Workspace:FindFirstChild("Info")
         local fa = Info and Info:FindFirstChild("FloorActive")
         if not (fa and fa.Value == true) then return "the floor isn't active (elevator or between floors)" end
         if LP:GetAttribute("DropMode") == true or ch:GetAttribute("DropMode") == true then return "drop mode is on" end
+        local stats = ch:FindFirstChild("Stats")
+        local inEl = stats and stats:FindFirstChild("InElevator")
+        if inEl and inEl.Value == true then return "you're in the elevator" end
         local toon = ch:GetAttribute("ToonName")
         if PPC == nil then PPC = try(require, ReplicatedStorage.Modules.Data.PressPredictionConfig) or false end
         local cfg = PPC and type(toon) == "string" and type(PPC.Abilities) == "table" and PPC.Abilities[toon] or nil
@@ -2874,6 +2878,21 @@ do
                     if cur and mx and cur.Value >= mx.Value then return "your stamina is already full" end
                 end
             end
+        end
+        if toon == "Brusha" then            -- needs a machine in range and in sight (looked at 10 times a second at most)
+            local now = os.clock()
+            if now - aa.tgtT > 0.1 then
+                aa.tgtT, aa.tgtWhy = now, nil
+                if BA == nil then BA = try(require, ReplicatedStorage.Modules.Gameplay.BrushaAbility) or false end
+                if BA and BA.FindNearestMachine then
+                    local ok, machine, _, reason = pcall(BA.FindNearestMachine, ch)
+                    if ok and not machine then
+                        reason = type(reason) == "string" and reason or "Get closer to a Machine to use that Ability!"
+                        aa.tgtWhy = reason:gsub("!$", ""):gsub("^%u", string.lower)
+                    end
+                end
+            end
+            if aa.tgtWhy then return aa.tgtWhy end
         end
         return nil
     end
@@ -7146,6 +7165,7 @@ local function buildMovementPage()
     end
     secs[#secs + 1] = group("Walk Speed", "Walk")
     secs[#secs + 1] = group("Run Speed", "Run")
+    if Features.tele then secs[#secs + 1] = Features.tele.jumpSection() end
     return secs
 end
 
@@ -7528,7 +7548,7 @@ local function buildAutomationPage()
         for _, list in ipairs({ ... }) do for _, c in ipairs(list) do out[#out + 1] = c end end
         return out
     end
-    return {
+    local secs = {
         { title = "Machines", controls = cat(
             { head("Auto Skill Checks") }, skillChecks,
             { head("Swimmy Barnaby") }, swimmy,
@@ -7547,7 +7567,7 @@ local function buildAutomationPage()
                     options = function() return { "As Soon As It's Ready", "Only When Conditions Are Met" } end,
                     set = function(o) A.Custom = (o == "Only When Conditions Are Met"); refreshPage() end },
                 { t = "toggle", text = "Only When The Game Allows It", get = function() return A.Strict end, set = function(v) A.Strict = v end },
-                { t = "text", text = "On: it only presses your ability when the checks the game itself makes are passed (floor active, not in drop mode, not extracting if your ability can't be used while extracting, heals not at one heart or full health, ...). If the game still turns a press down (no target, out of range, no line of sight: only the server can tell), it waits longer before each retry, up to 8 seconds, instead of retrying every second. Off: it just tries once a second." },
+                { t = "text", text = "On: it only presses your ability when the checks the game itself makes are passed (floor active, not in drop mode, not extracting if your ability can't be used while extracting, heals not at one heart or full health, ...). It also won't fire while you're in the elevator, and for Brusha it checks that a machine is in range, in sight and not finished or already painted. For the other targeted abilities the game doesn't let the script see a target, so if the game turns a press down it waits longer before each retry, up to 8 seconds, instead of retrying every second. Off: it just tries once a second." },
             }
             if A.Custom then
                 ctl[#ctl + 1] = { t = "dropdown", text = "Conditions Needed", get = function() return A.All and "All Of The Ones I Pick" or "Any One Of The Ones I Pick" end,
@@ -7574,6 +7594,12 @@ local function buildAutomationPage()
             { t = "readout", text = "Last Action", get = function() return Auto.Status end },
         } },
     }
+    if Features.tele then        -- Anti AFK, Auto Teleport and Teleport Safety go in just before Status
+        local status = table.remove(secs)
+        for _, s in ipairs(Features.tele.automationSections()) do secs[#secs + 1] = s end
+        secs[#secs + 1] = status
+    end
+    return secs
 end
 
 Features.world = {
@@ -7609,6 +7635,536 @@ Features.automation = {
 }
 
 --#endregion page-automation
+--#region page-teleport
+-- Teleportation, Anti AFK, Enable Jump, Spin, Auto Teleport and Teleport Safety.
+-- One function whose result goes into Features.tele (build helpers / serialize / apply / unload), for the same reason as Features.twistedvis:
+-- the main chunk has run out of local-variable space, so none of this can be written as plain top-level locals.
+--   * Teleportation tab (Gameplay)   : the two Teleport buttons
+--   * Automation tab                 : Anti AFK, Auto Teleport, Teleport Safety   (T.automationSections)
+--   * Movement tab                   : Jump                                        (T.jumpSection)
+--   * Fun > Character                : Spin                                        (UI.buildCharacterPage)
+-- The elevator spot comes from Workspace.Elevators.Elevator (SpawnZones for where to stand, Floor for the height). The fake elevator is the LabsFakeElevator
+-- inside the current room (the regular FakeElevator is only a decoy prop and is ignored), built like the real one (a Floor part, a MonsterBlocker keeps Twisteds out).
+Features.tele = (function()
+    local T = {
+        AntiAfk = true,                                   -- on by default
+        Jump = { On = false, Power = 10 },                -- Power is a jump HEIGHT in studs: this game uses JumpHeight (10), not JumpPower
+        Spin = { On = false, Speed = 20 },
+        AutoElevator = false,                             -- panic mode starts -> real elevator
+        AutoFake = false,                                 -- the elevator opens / the floor starts -> fake elevator
+        Safety = { On = false, Mode = "Distance In Studs", Studs = 20, Extra = 12 },
+    }
+    local SAFETY_MODES = { "Distance In Studs", "Twisted's Kill Radius" }
+    local last = { kind = "info", text = "No teleport yet." }
+    local function note(kind, text) last.kind, last.text = kind, text end
+
+    -- ------------------------------------------------------------ game state
+    local function infoVal(name)
+        local i = Workspace:FindFirstChild("Info")
+        local v = i and i:FindFirstChild(name)
+        if v and v:IsA("ValueBase") then return v.Value end
+    end
+    local function me()                                   -- character, root, humanoid (nil while you are dead or loading)
+        local ch = LP.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+        if ch and hrp and hum and hum.Health > 0 then return ch, hrp, hum end
+    end
+    local function inElevatorStat()
+        local ch = LP.Character
+        local s = ch and ch:FindFirstChild("Stats")
+        local v = s and s:FindFirstChild("InElevator")
+        return v ~= nil and v:IsA("ValueBase") and v.Value == true
+    end
+    local function elevatorOpened()
+        local els = Workspace:FindFirstChild("Elevators")
+        for _, e in ipairs(els and els:GetChildren() or {}) do
+            local o = e:FindFirstChild("Opened")
+            if o and o:IsA("BoolValue") and o.Value then return true end
+        end
+        return false
+    end
+
+    -- ------------------------------------------------------------ where to stand
+    local function findPart(container, name)             -- direct children only: the layout changes from floor to floor, and a deep search can find a "Floor" inside the shop
+        local p = container:FindFirstChild(name)
+        if p and p:IsA("BasePart") then return p end
+    end
+    -- the top of the floor, at the middle of the spawn zone when there is one. Returns that point and the part that marks the elevator's footprint.
+    local function standSpot(container)
+        local floor = findPart(container, "Floor") or findPart(container, "Base")
+        if floor then
+            local at = findPart(container, "SpawnZones") or floor
+            return Vector3.new(at.Position.X, floor.Position.Y + floor.Size.Y / 2, at.Position.Z), floor
+        end
+        local hb = findPart(container, "ElevatorHitBox")
+        if hb then return Vector3.new(hb.Position.X, hb.Position.Y - hb.Size.Y / 2, hb.Position.Z), hb end
+    end
+    local function realElevatorSpot()
+        local els = Workspace:FindFirstChild("Elevators")
+        local el = els and (els:FindFirstChild("Elevator") or els:FindFirstChildWhichIsA("Model"))
+        if not el then return nil, "the elevator wasn't found" end
+        local spot = standSpot(el)
+        if not spot then return nil, "the elevator's floor wasn't found" end
+        return spot, "the elevator"
+    end
+
+    -- fake elevators can be anywhere in a room, so they are looked for at most every 3 seconds
+    local fake = { list = {}, at = -10 }
+    local function fakeList(force)
+        local now = os.clock()
+        if not force and now - fake.at < 3 then return fake.list end
+        fake.at = now
+        local out = {}
+        local cr = Workspace:FindFirstChild("CurrentRoom")
+        for _, room in ipairs(cr and cr:GetChildren() or {}) do
+            for _, d in ipairs(room:GetDescendants()) do
+                if d.Name == "LabsFakeElevator" and (d:IsA("Model") or d:IsA("Folder")) then
+                    local spot, part = standSpot(d)
+                    if spot then out[#out + 1] = { inst = d, spot = spot, part = part, blocked = findPart(d, "MonsterBlocker") ~= nil } end
+                end
+            end
+        end
+        fake.list = out
+        return out
+    end
+    -- The nearest LabsFakeElevator wins. Returns spot, name   (or nil, reason)
+    local function fakeSpot(force)
+        local _, hrp = me()
+        local best, bestD
+        for _, e in ipairs(fakeList(force)) do
+            if e.inst.Parent then
+                local d = hrp and (e.spot - hrp.Position).Magnitude or 0
+                if not best or (e.blocked and not best.blocked) or (e.blocked == best.blocked and d < bestD) then best, bestD = e, d end
+            end
+        end
+        if not best then return nil, "there's no Labs fake elevator in this room (this only works in Labs)" end
+        return best.spot, best.inst.Name .. (best.blocked and "" or " (decoy, no Twisted blocker)")
+    end
+    local function insideFake(pos)
+        for _, e in ipairs(fake.list) do
+            if e.blocked and e.inst.Parent and e.part and e.part.Parent then
+                local lp = e.part.CFrame:PointToObjectSpace(pos)
+                if math.abs(lp.X) <= e.part.Size.X / 2 + 2 and math.abs(lp.Z) <= e.part.Size.Z / 2 + 2 and lp.Y > -4 and lp.Y < 30 then return true end
+            end
+        end
+        return false
+    end
+
+    -- ------------------------------------------------------------ teleporting
+    local rp = RaycastParams.new()
+    rp.FilterType = Enum.RaycastFilterType.Exclude
+    pcall(function() rp.RespectCanCollide = true end)
+    local function groundAt(spot)                          -- the solid ground under the spot (a decoy fake elevator's own floor isn't solid, the room's floor is)
+        local skip = {}
+        for _ = 1, 5 do
+            rp.FilterDescendantsInstances = skip
+            local hit = Workspace:Raycast(spot + Vector3.new(0, 6, 0), Vector3.new(0, -16, 0), rp)
+            if not hit then return spot end
+            local mdl = hit.Instance:FindFirstAncestorOfClass("Model")
+            if mdl and mdl:FindFirstChildOfClass("Humanoid") then skip[#skip + 1] = mdl      -- another toon or a Twisted: look through it
+            else return Vector3.new(spot.X, hit.Position.Y, spot.Z) end
+        end
+        return spot
+    end
+    local function tpTo(spot)
+        local _, hrp, hum = me()
+        if not hrp then return false end
+        spot = groundAt(spot)
+        local up = hrp.Size.Y / 2 + hum.HipHeight + 0.5
+        pcall(function()
+            hrp.CFrame = CFrame.new(spot + Vector3.new(0, up, 0)) * (hrp.CFrame - hrp.CFrame.Position)
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end)
+        return true
+    end
+    -- sends you, checks you really are there half a second later, and tries again (up to 3 times) if the game pulled you back
+    local function goVerified(getSpot)
+        for _ = 1, 3 do
+            local spot, info = getSpot()
+            if not spot then return false, info end
+            if not tpTo(spot) then return false, "you have no character right now" end
+            task.wait(0.3)
+            local _, hrp = me()
+            if not hrp then return false, "you have no character right now" end
+            if (hrp.Position - spot).Magnitude < 14 then return true, info end
+        end
+        return false, "the game keeps pulling you back"
+    end
+
+    local busy = false
+    -- kind: "elevator" or "fake". why: what set it off. quiet: no toast on success.
+    local function teleport(kind, why, quiet)
+        task.spawn(function()
+            local t0 = os.clock()
+            while busy and os.clock() - t0 < 3 do task.wait(0.1) end
+            if busy then return end
+            busy = true
+            local getSpot = kind == "elevator" and realElevatorSpot or function() return fakeSpot(kind == "fake" and why == "Manual") end
+            local okCall, ok, info = pcall(goVerified, getSpot)
+            busy = false
+            local what = kind == "elevator" and "the elevator" or "the Labs fake elevator"
+            if okCall and ok then
+                local where = kind == "elevator" and what or tostring(info)
+                note(kind == "fake" and tostring(info):find("decoy", 1, true) and "warn" or "safe", string.format("%s: teleported to %s (%s).", os.date("%H:%M:%S"), where, why))
+                if not quiet then toast("Teleported to " .. where .. ".", "ok") end
+            else
+                note("warn", string.format("%s: couldn't teleport to %s (%s): %s.", os.date("%H:%M:%S"), what, why, tostring(okCall and info or ok)))
+                toast("Couldn't teleport to " .. what .. ": " .. tostring(okCall and info or ok) .. ".", "ng")
+            end
+        end)
+    end
+
+    -- ------------------------------------------------------------ Anti AFK
+    local afk = { con = nil, paused = {}, sent = 0, lastAt = nil, note = "" }
+    local function nudge()
+        local ok = pcall(function()
+            local vim = Instance.new("VirtualInputManager")
+            vim:SendMouseButtonEvent(0, 0, 0, true, game, 0)
+            vim:SendMouseButtonEvent(0, 0, 0, false, game, 0)
+            vim:Destroy()
+        end)
+        if not ok then
+            pcall(function()
+                local vu = game:GetService("VirtualUser")
+                vu:CaptureController()
+                vu:ClickButton2(Vector2.new())
+            end)
+        end
+        afk.sent += 1
+        afk.lastAt = os.clock()
+    end
+    local function afkSet(v)
+        T.AntiAfk = v and true or false
+        if afk.con then pcall(function() afk.con:Disconnect() end); afk.con = nil end
+        for _, c in ipairs(afk.paused) do pcall(function() c:Enable() end) end      -- hand back any idle handlers that were paused
+        afk.paused = {}
+        if not T.AntiAfk then return end
+        if getconnections then                                                       -- like Infinite Yield: pause whatever else listens to Idled
+            local ok, list = pcall(getconnections, LP.Idled)
+            if ok and type(list) == "table" then
+                for _, c in ipairs(list) do
+                    if pcall(function() c:Disable() end) then afk.paused[#afk.paused + 1] = c end
+                end
+            end
+        end
+        afk.con = LP.Idled:Connect(nudge)
+    end
+
+    -- ------------------------------------------------------------ Jump
+    local jorig, jumpT = nil, 0
+    local function jumpApply()
+        local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+        if not hum then return end
+        if not jorig or jorig.hum ~= hum then jorig = { hum = hum, use = hum.UseJumpPower, height = hum.JumpHeight, power = hum.JumpPower } end
+        if hum.UseJumpPower then hum.UseJumpPower = false end
+        if hum.JumpHeight ~= T.Jump.Power then hum.JumpHeight = T.Jump.Power end
+        pcall(hum.SetStateEnabled, hum, Enum.HumanoidStateType.Jumping, true)
+    end
+    local function jumpUndo()
+        local o = jorig
+        jorig = nil
+        if o and o.hum and o.hum.Parent then
+            pcall(function() o.hum.UseJumpPower = o.use; o.hum.JumpHeight = o.height; o.hum.JumpPower = o.power end)
+        end
+    end
+    -- if the game blocks the jump key itself, the jump request is turned into a jump here (never while you are on a machine)
+    connect(UIS.JumpRequest, function()
+        if not T.Jump.On then return end
+        task.delay(0.06, function()
+            local ch, _, hum = me()
+            if not hum then return end
+            local dec = ch:FindFirstChild("Decoding")
+            if dec and dec.Value ~= nil then return end
+            local now, state = os.clock(), hum:GetState()
+            if now - jumpT < 0.3 or hum.FloorMaterial == Enum.Material.Air then return end
+            if state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall then return end
+            jumpT = now
+            pcall(hum.ChangeState, hum, Enum.HumanoidStateType.Jumping)
+        end)
+    end)
+
+    -- ------------------------------------------------------------ Spin (Infinite Yield's way: a BodyAngularVelocity on the root part)
+    local SPIN = "TonyPalaceSpin"
+    local function spinClear()
+        local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+        for _, c in ipairs(hrp and hrp:GetChildren() or {}) do
+            if c.Name == SPIN then pcall(c.Destroy, c) end
+        end
+    end
+    local function spinApply()
+        local _, hrp = me()
+        if not hrp then return end
+        local b = hrp:FindFirstChild(SPIN)
+        if not b then
+            b = Instance.new("BodyAngularVelocity")
+            b.Name = SPIN
+            b.MaxTorque = Vector3.new(0, math.huge, 0)
+            b.AngularVelocity = Vector3.new(0, T.Spin.Speed, 0)
+            b.Parent = hrp
+        end
+        local want = Vector3.new(0, T.Spin.Speed, 0)
+        if b.AngularVelocity ~= want then b.AngularVelocity = want end
+    end
+
+    -- ------------------------------------------------------------ Twisteds, for Teleport Safety
+    local function monsters()
+        local out = {}
+        local cr = Workspace:FindFirstChild("CurrentRoom")
+        for _, room in ipairs(cr and cr:GetChildren() or {}) do
+            local mons = room:FindFirstChild("Monsters")
+            for _, m in ipairs(mons and mons:GetChildren() or {}) do
+                if m:IsA("Model") then out[#out + 1] = m end
+            end
+        end
+        return out
+    end
+    local function isDessa(m) return m.Name:lower():find("dessa", 1, true) ~= nil end
+    local function rootOf(m) return m.PrimaryPart or m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true) end
+    local mdCache = {}                                    -- a Twisted's stats are in ReplicatedStorage.MonsterData.<model name>
+    local function monsterStat(m, key)
+        local e = mdCache[m.Name]
+        if not e or (not e.data and os.clock() - e.at > 5) then
+            local md = ReplicatedStorage:FindFirstChild("MonsterData")
+            local mod = md and md:FindFirstChild(m.Name)
+            local ok, t = false, nil
+            if mod and mod:IsA("ModuleScript") then ok, t = pcall(require, mod) end
+            e = { data = (ok and type(t) == "table") and t or false, at = os.clock() }
+            mdCache[m.Name] = e
+        end
+        local v = e.data and e.data[key]
+        if type(v) == "number" then return v end
+        local a = m:GetAttribute(key)
+        if type(a) == "number" then return a end
+    end
+
+    local sf = { cool = 0, notified = -100, state = "Off", kind = "info", close = nil }
+    local function safetyTick()
+        local S = T.Safety
+        if not S.On and UI.current ~= "automation" then sf.close = nil; return end        -- nothing to do, and nobody is looking at the readout
+        local _, hrp = me()
+        if not hrp then sf.close = nil; sf.state, sf.kind = S.On and "Waiting for you to have a character." or "Off", "info"; return end
+        local bestOver, best
+        for _, m in ipairs(monsters()) do
+            local r = not isDessa(m) and rootOf(m)
+            if r then
+                local d = (r.Position - hrp.Position).Magnitude
+                local limit = S.Mode == "Distance In Studs" and S.Studs or ((monsterStat(m, "KillRadius") or 4) + S.Extra)
+                if not bestOver or d - limit < bestOver then
+                    bestOver = d - limit
+                    best = { name = (m.Name:gsub("Monster$", "")), dist = d, limit = limit }
+                end
+            end
+        end
+        sf.close = best
+        if not S.On then sf.state, sf.kind = "Off", "info"; return end
+        if infoVal("Panic") == true then sf.state, sf.kind = "Paused: panic mode is on. Safety only works outside of panic mode.", "info"; return end
+        if infoVal("FloorActive") ~= true then sf.state, sf.kind = "Paused: no floor is running.", "info"; return end
+        if inElevatorStat() then sf.state, sf.kind = "Paused: you're in the elevator.", "info"; return end
+        fakeList(false)
+        if insideFake(hrp.Position) then sf.state, sf.kind = "Safe: you're in the Labs fake elevator.", "safe"; return end
+        sf.state, sf.kind = "Watching. Twisted Dessa isn't counted.", "safe"
+        local now = os.clock()
+        if not (bestOver and bestOver <= 0) or now < sf.cool or busy then return end
+        local spot = fakeSpot(false)
+        if not spot then
+            sf.cool = now + 3
+            sf.state, sf.kind = string.format("%s is too close, but there's no Labs fake elevator in this room.", best.name), "warn"
+            if now - sf.notified > 20 then
+                sf.notified = now
+                toast(best.name .. " is too close, but there's no Labs fake elevator in this room to run to.", "ng")
+            end
+            return
+        end
+        if (spot - hrp.Position).Magnitude < 8 then
+            sf.cool = now + 1
+            sf.state, sf.kind = string.format("%s is too close, but you're already at the Labs fake elevator.", best.name), "warn"
+            return
+        end
+        sf.cool = now + 2.5
+        teleport("fake", string.format("%s got within %.0f studs", best.name, best.dist), true)
+    end
+
+    -- ------------------------------------------------------------ Auto Teleport (panic -> elevator, floor start -> fake elevator)
+    local ap = { init = false, panic = false, opened = false, active = false, armed = false, t0 = 0, lastArm = -100 }
+    local function autoTick()
+        local now = os.clock()
+        local panic, opened, active = infoVal("Panic") == true, elevatorOpened(), infoVal("FloorActive") == true
+        if not ap.init then
+            ap.init = true                                                            -- the first look only learns where things stand
+        else
+            if panic and not ap.panic and T.AutoElevator then
+                if not me() then note("warn", "Panic mode started, but you have no character.")
+                elseif inElevatorStat() then note("info", "Panic mode started. You're already in the elevator.")
+                else teleport("elevator", "panic mode started") end
+            end
+            if T.AutoFake and ((opened and not ap.opened) or (active and not ap.active)) and now - ap.lastArm > 10 then
+                ap.armed, ap.t0, ap.lastArm = true, now, now
+                note("info", "The floor started. Looking for the Labs fake elevator...")
+            end
+        end
+        ap.panic, ap.opened, ap.active = panic, opened, active
+        if ap.armed then
+            if not T.AutoFake then
+                ap.armed = false
+            elseif now - ap.t0 > 30 then
+                ap.armed = false
+                note("warn", "No Labs fake elevator showed up within 30 seconds, so you stayed where you were.")
+            elseif not busy and me() and fakeSpot(false) then
+                ap.armed = false
+                teleport("fake", "the floor started")
+            end
+        end
+    end
+
+    -- ------------------------------------------------------------ one loop for all of it
+    local acc = { auto = 0, safety = 0, slow = 0 }
+    connect(RunService.Heartbeat, function(dt)
+        if not alive then return end
+        if T.Jump.On then pcall(jumpApply) end
+        acc.auto += dt; acc.safety += dt; acc.slow += dt
+        if acc.safety >= 0.1 then acc.safety = 0; pcall(safetyTick) end
+        if acc.auto >= 0.2 then acc.auto = 0; pcall(autoTick) end
+        if acc.slow >= 0.5 then
+            acc.slow = 0
+            if T.Spin.On then pcall(spinApply) end
+            if UI.current == "teleport" then pcall(fakeList, true) end                 -- keeps the "Fake Elevator" readout honest while its tab is open
+        end
+    end)
+
+    -- ------------------------------------------------------------ switches (used by the pages, the configs and the keybinds)
+    function T.setAntiAfk(v) afkSet(v) end
+    function T.setJump(v) T.Jump.On = v and true or false; if T.Jump.On then pcall(jumpApply) else jumpUndo() end end
+    function T.setSpin(v) T.Spin.On = v and true or false; if T.Spin.On then pcall(spinApply) else spinClear() end end
+    function T.setAutoElevator(v) T.AutoElevator = v and true or false end
+    function T.setAutoFake(v) T.AutoFake = v and true or false; if not T.AutoFake then ap.armed = false end end
+    function T.setSafety(v) T.Safety.On = v and true or false; sf.cool = 0 end
+    function T.unload()
+        afkSet(false); T.Jump.On = false; jumpUndo(); T.Spin.On = false; spinClear()
+    end
+
+    -- ------------------------------------------------------------ pages
+    local function fakeText()
+        local names, n = nil, 0
+        for _, e in ipairs(fake.list) do
+            if e.inst.Parent then n += 1; names = names or (e.inst.Name .. (e.blocked and "" or " (decoy)")) end
+        end
+        if n == 0 then return "None (Labs only)" end
+        return n == 1 and names or (names .. " (+" .. (n - 1) .. " more)")
+    end
+
+    function T.teleportPage()
+        return {
+            { title = "Teleport", controls = {
+                { t = "text", text = "Sends you straight to the elevator, or to the Labs fake elevator. The elevator is the real one at the start of the floor. The Labs fake elevator (LabsFakeElevator) only exists in Labs rooms, so that button does nothing anywhere else. It's built like the real elevator, with a solid floor and the same Twisted-blocking box. The script checks that you actually arrived and tries again if the game pulls you back." },
+                { t = "buttons", text = "Teleport To Elevator", items = { { label = "Teleport", fn = function() teleport("elevator", "Manual") end } } },
+                { t = "buttons", text = "Teleport To Labs Fake Elevator", items = { { label = "Teleport", fn = function() teleport("fake", "Manual") end } } },
+                { t = "readout", text = "Elevator", get = function() return realElevatorSpot() and "Found" or "Not found" end },
+                { t = "readout", text = "Labs Fake Elevator", get = function() return fakeText() end },
+                { t = "livetext", get = function() return last.kind, last.text end },
+                { t = "text", text = "The automatic versions are on the Automation tab: Auto Teleport (panic mode, floor start) and Teleport Safety (a Twisted gets too close)." },
+            } },
+        }
+    end
+
+    function T.jumpSection()
+        return { title = "Jump", controls = {
+            { t = "text", text = "Lets you jump, and lets you choose how high. This game measures a jump in studs of height (its own value is 10), so Jump Power here is that height. Jumps are normal Roblox jumps, so you can't jump while you're on a machine. The game's anti-cheat may not like big jumps, same as with speed. Starts off every time." },
+            { t = "toggle", text = "Enable Jump", get = function() return T.Jump.On end,
+                set = function(v) T.setJump(v); toast(v and "Jump is on." or "Jump is off. The game's own jump is back.", "info") end },
+            { t = "slider", text = "Jump Power", min = 1, max = 60, dec = 0, step = 1,
+                get = function() return T.Jump.Power end, set = function(v) T.Jump.Power = v end },
+        } }
+    end
+
+    function T.characterPage()
+        return {
+            { title = "Spin", controls = {
+                { t = "text", text = "Spins your character around, like Infinite Yield's spin. Speed is how fast it turns (a negative number spins the other way). Only you see it as the game moves you; it comes back by itself after you respawn. Starts off every time." },
+                { t = "toggle", text = "Spin", get = function() return T.Spin.On end,
+                    set = function(v) T.setSpin(v); toast(v and "Spinning." or "Spin off.", "info") end },
+                { t = "slider", text = "Spin Speed", min = -100, max = 100, dec = 0, step = 1,
+                    get = function() return T.Spin.Speed end, set = function(v) T.Spin.Speed = v end },
+            } },
+        }
+    end
+
+    function T.automationSections()
+        local S = T.Safety
+        local secs = {}
+        secs[#secs + 1] = { title = "Anti AFK", controls = {
+            { t = "text", text = "Keeps Roblox from kicking you for sitting still. When the game says you've gone idle, a click is sent to it so you never are, and any other idle handlers are paused (like Infinite Yield's antiafk). On by default." },
+            { t = "toggle", text = "Anti AFK", get = function() return T.AntiAfk end,
+                set = function(v) afkSet(v); toast(v and "Anti AFK is on." or "Anti AFK is off. You can be kicked for idling again.", "info") end },
+            { t = "livetext", get = function()
+                if not T.AntiAfk then return "info", "Off." end
+                local sentTxt = afk.sent == 0 and "Nothing needed yet." or string.format("Kept you awake %d time%s, last %ds ago.", afk.sent, afk.sent == 1 and "" or "s", math.floor(os.clock() - afk.lastAt))
+                return "safe", "On. " .. sentTxt
+            end },
+        } }
+        secs[#secs + 1] = { title = "Auto Teleport", controls = {
+            { t = "text", text = "For when you go AFK and don't want to die. Elevator: when panic mode starts, you're sent to the real elevator. Labs Fake Elevator: when the elevator opens and the floor starts, you're sent to the LabsFakeElevator. This one is exclusive to Labs, and it keeps looking for up to 30 seconds. If there isn't one, you stay where you are. Teleports are checked and retried if the game pulls you back." },
+            { t = "toggle", text = "Auto Teleport To Elevator", get = function() return T.AutoElevator end,
+                set = function(v) T.setAutoElevator(v); toast(v and "You'll be sent to the elevator when panic mode starts." or "Auto Teleport To Elevator is off.", "info") end },
+            { t = "toggle", text = "Auto Teleport To Labs Fake Elevator", get = function() return T.AutoFake end,
+                set = function(v) T.setAutoFake(v); toast(v and "You'll be sent to the Labs fake elevator when the floor starts (Labs only)." or "Auto Teleport To Labs Fake Elevator is off.", "info") end },
+            { t = "livetext", get = function() return last.kind, last.text end },
+        } }
+        local safety = {
+            { t = "text", text = "Exclusive to Labs. Sends you to the LabsFakeElevator when a Twisted gets too close, ideally before it can hurt you. It never fires during panic mode, while you're in the elevator, or when you're already inside the Labs fake elevator. Twisteds move fast, so a bigger distance is safer. Twisted Dessa isn't counted. Distance In Studs uses one distance for every Twisted. Twisted's Kill Radius uses each Twisted's own kill radius plus the extra studs you choose." },
+            { t = "toggle", text = "Auto Teleport To Labs Fake Elevator For Safety", get = function() return S.On end,
+                set = function(v) T.setSafety(v); toast(v and "Teleport Safety is on." or "Teleport Safety is off.", "info") end },
+            { t = "dropdown", text = "Danger Check", get = function() return S.Mode end,
+                options = function() return SAFETY_MODES end, set = function(o) S.Mode = o; refreshPage() end },
+        }
+        if S.Mode == "Distance In Studs" then
+            safety[#safety + 1] = { t = "slider", text = "Teleport When A Twisted Is Within (Studs)", min = 3, max = 80, dec = 0, step = 1,
+                get = function() return S.Studs end, set = function(v) S.Studs = v end }
+        else
+            safety[#safety + 1] = { t = "slider", text = "Extra Studs Beyond Kill Radius", min = 0, max = 60, dec = 0, step = 1,
+                get = function() return S.Extra end, set = function(v) S.Extra = v end }
+        end
+        safety[#safety + 1] = { t = "livetext", get = function() return sf.kind, sf.state end }
+        safety[#safety + 1] = { t = "readout", text = "Closest To Triggering", get = function()
+            local c = sf.close
+            return c and string.format("%s, %.1f studs (trigger at %.1f)", c.name, c.dist, c.limit) or "-"
+        end }
+        secs[#secs + 1] = { title = "Teleport Safety", controls = safety }
+        return secs
+    end
+
+    -- saved with configs (the on/off switches are saved by the "switches" entry)
+    function T.serialize()
+        return { JumpPower = T.Jump.Power, SpinSpeed = T.Spin.Speed, SafetyMode = T.Safety.Mode, SafetyStuds = T.Safety.Studs, SafetyExtra = T.Safety.Extra }
+    end
+    function T.apply(d)
+        if type(d) ~= "table" then return end
+        T.Jump.Power = math.clamp(tonumber(d.JumpPower) or T.Jump.Power, 1, 60)
+        T.Spin.Speed = math.clamp(tonumber(d.SpinSpeed) or T.Spin.Speed, -100, 100)
+        if table.find(SAFETY_MODES, d.SafetyMode) then T.Safety.Mode = d.SafetyMode end
+        T.Safety.Studs = math.clamp(tonumber(d.SafetyStuds) or T.Safety.Studs, 3, 80)
+        T.Safety.Extra = math.clamp(tonumber(d.SafetyExtra) or T.Safety.Extra, 0, 60)
+    end
+
+    afkSet(true)           -- Anti AFK is on from the start
+    return T
+end)()
+
+function UI.buildTeleportPage() return Features.tele.teleportPage() end
+function UI.buildCharacterPage() return Features.tele.characterPage() end
+
+UI.hints["Teleport To Elevator"] = "Sends you to the elevator right now."
+UI.hints["Teleport To Labs Fake Elevator"] = "Labs only: sends you to the LabsFakeElevator in the current room."
+UI.hints["Anti AFK"] = "Stops Roblox from kicking you for being idle. On by default."
+UI.hints["Auto Teleport To Elevator"] = "Sends you to the elevator the moment panic mode starts."
+UI.hints["Auto Teleport To Labs Fake Elevator"] = "Labs only: sends you to the LabsFakeElevator when the elevator opens and the floor starts."
+UI.hints["Auto Teleport To Labs Fake Elevator For Safety"] = "Labs only: sends you to the LabsFakeElevator when a Twisted gets too close. Not during panic mode."
+UI.hints["Danger Check"] = "How close is too close: one distance for every Twisted, or each Twisted's own kill radius plus extra studs."
+UI.hints["Enable Jump"] = "Lets you jump. Jump Power is the jump height in studs (the game's own is 10)."
+UI.hints["Spin"] = "Spins your character like Infinite Yield's spin."
+
+--#endregion page-teleport
 --#region page-fun
 ----------------------------------------------------------------------
 -- PURSUER PAGE: live preview + all the settings (its own tab)
@@ -12734,6 +13290,8 @@ Features.switches = {
             AutoAbility = Auto.Ability.On, AutoAbilityCustom = Auto.Ability.Custom, AutoAbilityAll = Auto.Ability.All,
             AutoAbilitySpotted = Auto.Ability.Spotted, AutoAbilityChasing = Auto.Ability.Chasing, AutoAbilityStrict = Auto.Ability.Strict,
             AutoInspire = Auto.Inspire.Auto, InstantInspire = Auto.Inspire.Instant,
+            AntiAfk = Features.tele.AntiAfk, AutoTeleportElevator = Features.tele.AutoElevator, AutoTeleportFake = Features.tele.AutoFake,
+            TeleportSafety = Features.tele.Safety.On,
         }
     end,
     apply = function(d)
@@ -12764,6 +13322,10 @@ Features.switches = {
         end
         if has("AutoInspire") then Auto.Inspire.Auto = d.AutoInspire end
         if has("InstantInspire") then Auto.Inspire.Instant = d.InstantInspire end
+        if has("AntiAfk") then Features.tele.setAntiAfk(d.AntiAfk) end
+        if has("AutoTeleportElevator") then Features.tele.setAutoElevator(d.AutoTeleportElevator) end
+        if has("AutoTeleportFake") then Features.tele.setAutoFake(d.AutoTeleportFake) end
+        if has("TeleportSafety") then Features.tele.setSafety(d.TeleportSafety) end
     end,
 }
 Features.customizer = { serialize = function() return Cust.serialize() end, apply = function(d) Cust.apply(d) end }
@@ -12841,6 +13403,7 @@ UI.tabs = {
     { id = "esp",        name = "ESP",          cat = "gameplay", icon = "esp",        build = grouped(buildESPPage, ESP_GROUPS) },
     { id = "twistedvis", name = "Visualizers",  cat = "gameplay", icon = "esp",        build = grouped(function() return Features.twistedvis.build() end, { ["Radius Visualizers"] = { g = "Twisteds" }, ["Chasing Indicators"] = { g = "Twisteds" } }) },
     { id = "movement",   name = "Movement",     cat = "gameplay", icon = "movement",   build = buildMovementPage },
+    { id = "teleport",   name = "Teleportation", cat = "gameplay", icon = "movement",  build = UI.buildTeleportPage },
     { id = "world",      name = "World",        cat = "gameplay", icon = "world",      build = buildWorldPage },
     { id = "screen",     name = "Screen",       cat = "gameplay", icon = "esp",        build = buildScreenPage },
     { id = "automation", name = "Automation",   cat = "gameplay", icon = "automation", build = buildAutomationPage },
@@ -12851,6 +13414,7 @@ UI.tabs = {
     { id = "pursuer",    name = "Pursuer",      cat = "fun",      icon = "fun",        build = grouped(buildPursuerPage, PURSUER_GROUPS) },
     { id = "chat",       name = "Chat",         cat = "fun",      icon = "fun",        build = UI.buildChatPage },
     { id = "camera",     name = "Camera",       cat = "fun",      icon = "fun",        build = UI.buildCameraPage },
+    { id = "character",  name = "Character",    cat = "fun",      icon = "fun",        build = UI.buildCharacterPage },
     { id = "animations", name = "Animations",   cat = "fun",      icon = "fun",        build = UI.buildAnimationsPage },
     -- Configs
     { id = "configs",    name = "Configs",      cat = "configs",  icon = "configs",    build = buildConfigsPage },
@@ -13513,6 +14077,7 @@ function Destroy()
     for _, cn in ipairs(guiConns) do pcall(function() cn:Disconnect() end) end
     pcall(ESP.Unload)
     pcall(Features.twistedvis.unload)
+    pcall(Features.tele.unload)
     pcall(Fun.Unload)
     pcall(SP.Unload)
     pcall(Auto.Unload)
