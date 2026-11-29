@@ -7999,7 +7999,7 @@ Features.tele = (function()
                 elseif inElevatorStat() then note("info", "Panic mode started. You're already in the elevator.")
                 else teleport("elevator", "panic mode started") end
             end
-            if T.AutoFake and ((opened and not ap.opened) or (active and not ap.active)) and now - ap.lastArm > 10 then
+            if T.AutoFake and not panic and ((opened and not ap.opened) or (active and not ap.active)) and now - ap.lastArm > 10 then   -- the elevator also opens when panic mode starts: that isn't a floor start
                 ap.armed, ap.t0, ap.lastArm = true, now, now
                 note("info", "The floor started. Looking for the Labs fake elevator...")
             end
@@ -8008,10 +8008,13 @@ Features.tele = (function()
         if ap.armed then
             if not T.AutoFake then
                 ap.armed = false
+            elseif panic then                                                         -- panic mode wins: stand down
+                ap.armed = false
+                note("info", "Panic mode started, so Auto Teleport To Labs Fake Elevator stood down.")
             elseif now - ap.t0 > 30 then
                 ap.armed = false
                 note("warn", "No Labs fake elevator showed up within 30 seconds, so you stayed where you were.")
-            elseif not busy and me() and fakeSpot(false) then
+            elseif now - ap.t0 > 1.5 and not busy and me() and fakeSpot(false) then      -- 1.5 s to settle, so a panic that is a moment late is still seen
                 ap.armed = false
                 teleport("fake", "the floor started")
             end
