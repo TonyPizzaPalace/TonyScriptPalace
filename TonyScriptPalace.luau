@@ -944,7 +944,7 @@ end
 Features.hoverinfo = (function()
     local HI = {
         Enabled = false, Self = false, ThroughWalls = true,
-        Anchor = "On Toon", Scale = 1,
+        Anchor = "On Toon", Scale = 1, Height = 0,       -- Height: studs, raises (+) or lowers (-) the card on the Toon
         UseColor = false, Color = C(255, 255, 255),      -- off = same color as the Toons ESP
         Hearts = "Fancy", EmptyHearts = false,
         Show = { Name = true, Username = true, Icon = true, Trinkets = true, Tapes = true, Items = true, Stealth = true, Stamina = true, Health = true, Ability = true },
@@ -957,7 +957,7 @@ Features.hoverinfo = (function()
         Show = { Name = true, Icon = true },
     }
     local ITEM_ANCHORS = { "On Item", "Above Item", "At Cursor" }
-    local ANCHORS = { "On Toon", "Above Toon", "At Cursor" }
+    local ANCHORS = { "On Toon", "On Root Part", "Above Toon", "At Cursor" }     -- a Toon's HumanoidRootPart sits at its feet, so On Root Part is low until Card Height raises it
     local HEART_STYLES = { "Fancy", "Simple" }
     local ART = {
         Tape = "rbxassetid://89728211828595", Star = "rbxassetid://443789987",
@@ -1341,10 +1341,20 @@ Features.hoverinfo = (function()
         render(read(best))
         panel.Visible = true
         local sz, vp = panel.AbsoluteSize, cam.ViewportSize
+        -- Card Height is in studs, measured in the world, so the card stays on the same spot of the Toon whether it is near or far
+        local rootP = rootOf(best)
+        local rp = rootP and cam:WorldToViewportPoint(rootP.Position)
+        local dy = 0
+        if HI.Height ~= 0 and rp and rp.Z > 0 then
+            local up = cam:WorldToViewportPoint(rootP.Position + Vector3.new(0, HI.Height, 0))
+            if up.Z > 0 then dy = up.Y - rp.Y end
+        end
+        local cx, cy = (bestRect.x0 + bestRect.x1) / 2, (bestRect.y0 + bestRect.y1) / 2
         local pos
         if HI.Anchor == "At Cursor" then pos = Vector2.new(mp.X + 18, mp.Y + 18)
-        elseif HI.Anchor == "Above Toon" then pos = Vector2.new((bestRect.x0 + bestRect.x1) / 2 - sz.X / 2, bestRect.y0 - 6 - sz.Y)
-        else pos = Vector2.new((bestRect.x0 + bestRect.x1) / 2 - sz.X / 2, (bestRect.y0 + bestRect.y1) / 2 - sz.Y / 2) end
+        elseif HI.Anchor == "Above Toon" then pos = Vector2.new(cx - sz.X / 2, bestRect.y0 - 4 - sz.Y + dy)
+        elseif HI.Anchor == "On Root Part" and rp and rp.Z > 0 then pos = Vector2.new(rp.X - sz.X / 2, rp.Y - sz.Y / 2 + dy)
+        else pos = Vector2.new(cx - sz.X / 2, cy - sz.Y / 2 + dy) end
         panel.Position = UDim2.fromOffset(math.floor(math.clamp(pos.X, 4, math.max(4, vp.X - sz.X - 4))), math.floor(math.clamp(pos.Y, 4, math.max(4, vp.Y - sz.Y - 4))))
         return true
     end
@@ -1538,6 +1548,7 @@ Features.hoverinfo = (function()
         if not table.find(ANCHORS, HI.Anchor) then HI.Anchor = "On Toon" end
         if not table.find(HEART_STYLES, HI.Hearts) then HI.Hearts = "Fancy" end
         HI.Scale = math.clamp(tonumber(HI.Scale) or 1, 0.5, 2)
+        HI.Height = math.clamp(tonumber(HI.Height) or 0, -8, 8)
     end
     function api.unload() pcall(function() gui:Destroy() end) end
     return api
@@ -6642,11 +6653,12 @@ UI.hints = {
     ["Show Item Name"] = "The item's name.",
     ["Show Item Icon"] = "The item's picture.",
     ["Radius Transparency"] = "How see-through the radius discs and spheres are. 0 is solid, higher is fainter.",
-    ["Line Of Sight Transparency"] = "How see-through the Line Of Sight cone is, on its own. 0 is solid, higher is fainter.",
+    ["Line Of Sight Transparency"] = "How see-through the Line Of Sight cone is, on its own. 0 is solid, higher is fainter. Filled cones that overlap still stack and look stronger where they cross: the Outline style does not.",
     ["Enable Hover Info"] = "Master switch for the hover card. Off means pointing at Toons does nothing.",
     ["Hover On Myself"] = "Lets the card show up when you point at your own Toon.",
     ["Hover Through Walls"] = "On: works even when a wall is in the way. Off: only Toons you could actually see.",
-    ["Card Position"] = "On Toon sits over them, Above Toon sits over their head, At Cursor follows your mouse.",
+    ["Card Position"] = "On Toon centers on their body, On Root Part centers on their HumanoidRootPart (down at their feet), Above Toon sits over their head, At Cursor follows your mouse.",
+    ["Card Height"] = "Moves the card up (positive) or down (negative), in studs. It stays on the same spot of the Toon at any distance, and does nothing for At Cursor.",
     ["Hover Info Size"] = "Scales the text and every icon on the card.",
     ["Hearts Style"] = "Fancy shows broken, extra and shield hearts. Simple shows normal hearts only.",
     ["Show Empty Hearts"] = "Also draws the missing hearts, dimmed, so you can see max health.",
@@ -7160,6 +7172,7 @@ local function buildESPPage()
             ht("Hover Through Walls", hc, "ThroughWalls"),
             { t = "dropdown", text = "Card Position", get = function() return hc.Anchor end,
                 options = function() return H.ANCHORS end, set = function(o) hc.Anchor = o end },
+            { t = "slider", text = "Card Height", min = -8, max = 8, dec = 1, step = 0.1, get = function() return hc.Height end, set = function(v) hc.Height = v end },
             { t = "slider", text = "Hover Info Size", min = 0.5, max = 2, dec = 2, get = function() return hc.Scale end, set = function(v) hc.Scale = v end },
             { t = "dropdown", text = "Hearts Style", get = function() return hc.Hearts end,
                 options = function() return H.HEART_STYLES end, set = function(o) hc.Hearts = o end },
@@ -7333,7 +7346,7 @@ Features.twistedvis = (function()
             VisionRadius  = { On = false, Color = C(255, 255, 0),   Label = "Vision Radius" },
             LineOfSight   = { On = false, Color = C(255, 255, 255), Label = "Line Of Sight" },
         },
-        Shape = "Sphere", Style = "Filled", Thickness = 0.25, FillCone = false, HideLosChased = true, AlertMode = "Off", AlertColor = C(255, 0, 0), RadiusTransparency = 0, LosTransparency = 0, ThroughWalls = false, IncludeDessa = true,
+        Shape = "Sphere", Style = "Filled", Thickness = 0.25, FillCone = false, HideLosChased = true, AlertMode = "Off", AlertColor = C(255, 0, 0), RadiusTransparency = 0, LosTransparency = 0.75, ThroughWalls = false, IncludeDessa = true,
         Chase = { Mode = "Off", Style = "Default", MatchType = true, HideOnScreen = false, IncludeDessa = true },
     }
     local DEFAULT_COLORS = { HearingRadius = C(0, 255, 0), InstantRadius = C(255, 128, 0), KillRadius = C(255, 0, 0), VisionRadius = C(255, 255, 0), LineOfSight = C(255, 255, 255) }
