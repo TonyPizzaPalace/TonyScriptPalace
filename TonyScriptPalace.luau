@@ -937,9 +937,10 @@ end
 --   items       model.Inventory.Slot1-3    ->  ReplicatedStorage.ItemModules[name].Icon
 --   tapes       Workspace.Info.PlayerStats[name].SurvivalPoints
 --   stealth     model.Stats.Stealth, stars = stealth / 5 + 1 (the game's own formula)       stamina  Stats.CurrentStamina / Stats.Stamina
---   hearts      Stats.Health (or Humanoid) out of Humanoid.MaxHealth. Broken heart = Stats.MainCharacter, extra hearts = BonusHearts attribute,
+--   hearts      Humanoid.Health out of Humanoid.MaxHealth (Stats.Health is only the max-health stat). Broken heart = Stats.MainCharacter, extra hearts = BonusHearts attribute,
 --               shield hearts = ShieldHearts attribute. The game draws them in that order: broken, normal, extra, shield.
 --   ability     ReplicatedStorage.SharedData.TowerData[ModuleName]: ActiveAbility + AbilityIcon. Cooldown = model.Abilities.Ability1.CurrentCooldown
+--   floor items Workspace.CurrentRoom.<room>.Items and the elevator shop slots; ItemModules[<model name>].Name / .Icon (Items card, below the Toon card)
 Features.hoverinfo = (function()
     local HI = {
         Enabled = false, Self = false, ThroughWalls = true,
@@ -948,6 +949,14 @@ Features.hoverinfo = (function()
         Hearts = "Fancy", EmptyHearts = false,
         Show = { Name = true, Username = true, Icon = true, Trinkets = true, Tapes = true, Items = true, Stealth = true, Stamina = true, Health = true, Ability = true },
     }
+    -- the same settings for items on the floor and in the shop (hover one to see its name and icon)
+    local HII = {
+        Enabled = false, ThroughWalls = true,
+        Anchor = "On Item", Scale = 1,
+        UseColor = false, Color = C(255, 255, 255),      -- off = same color the item has in the Items ESP
+        Show = { Name = true, Icon = true },
+    }
+    local ITEM_ANCHORS = { "On Item", "Above Item", "At Cursor" }
     local ANCHORS = { "On Toon", "Above Toon", "At Cursor" }
     local HEART_STYLES = { "Fancy", "Simple" }
     local ART = {
@@ -1041,8 +1050,9 @@ Features.hoverinfo = (function()
         d.stars = sl and math.clamp(sl / 5 + 1, 0, 10)
         d.stam, d.maxStam = stat("CurrentStamina"), stat("Stamina")
         local hum = m:FindFirstChildOfClass("Humanoid")
-        d.hp = stat("Health") or (hum and hum.Health)
-        d.maxHp = hum and hum.MaxHealth
+        -- Humanoid.Health is the live health. Stats.Health is the Toon's MAX health stat (it stays at 3 while you are on 2), so it is only a fallback.
+        d.hp = (hum and hum.Health) or stat("Health")
+        d.maxHp = (hum and hum.MaxHealth) or stat("Health")
         local mc = st and st:FindFirstChild("MainCharacter")
         d.mc = mc ~= nil and mc:IsA("ValueBase") and mc.Value == true
         d.bonus = math.max(0, math.floor(tonumber(m:GetAttribute("BonusHearts")) or 0))
@@ -1299,14 +1309,15 @@ Features.hoverinfo = (function()
         return Workspace:Raycast(o, root.Position - o, rp) ~= nil
     end
 
-    local api = { Config = HI, ANCHORS = ANCHORS, HEART_STYLES = HEART_STYLES, force = nil, current = nil }
+    local api = { Config = HI, ANCHORS = ANCHORS, HEART_STYLES = HEART_STYLES, force = nil, current = nil,
+        Items = HII, ITEM_ANCHORS = ITEM_ANCHORS, forceItem = nil, currentItem = nil }
     local cur
     local function hide() panel.Visible = false; cur = nil; api.current = nil end
     local warned = false
-    local function step()
-        if not alive then return end
+    local function step()        -- returns true while a Toon's card is showing
+        if not alive then return false end
         local cam = Workspace.CurrentCamera
-        if not (HI.Enabled and cam) then if panel.Visible then hide() end; return end
+        if not (HI.Enabled and cam) then if panel.Visible then hide() end; return false end
         local mp = UIS:GetMouseLocation()
         local best, bestRect, bestDist = nil, nil, math.huge
         local list = allToons()
@@ -1325,7 +1336,7 @@ Features.hoverinfo = (function()
                 end
             end
         end
-        if not best then if panel.Visible then hide() end; return end
+        if not best then if panel.Visible then hide() end; return false end
         cur = best; api.current = best
         render(read(best))
         panel.Visible = true
@@ -1335,9 +1346,165 @@ Features.hoverinfo = (function()
         elseif HI.Anchor == "Above Toon" then pos = Vector2.new((bestRect.x0 + bestRect.x1) / 2 - sz.X / 2, bestRect.y0 - 6 - sz.Y)
         else pos = Vector2.new((bestRect.x0 + bestRect.x1) / 2 - sz.X / 2, (bestRect.y0 + bestRect.y1) / 2 - sz.Y / 2) end
         panel.Position = UDim2.fromOffset(math.floor(math.clamp(pos.X, 4, math.max(4, vp.X - sz.X - 4))), math.floor(math.clamp(pos.Y, 4, math.max(4, vp.Y - sz.Y - 4))))
+        return true
     end
+
+    ------------------------------------------------------------------
+    -- items (on the floor, and for sale in the elevator shop)
+    ------------------------------------------------------------------
+    local ipanel = Instance.new("Frame")
+    ipanel.Name = "ItemCard"; ipanel.BackgroundTransparency = 1; ipanel.AutomaticSize = Enum.AutomaticSize.XY
+    ipanel.Size = UDim2.new(); ipanel.Visible = false; ipanel.Parent = gui
+    local ilist = Instance.new("UIListLayout")
+    ilist.FillDirection = Enum.FillDirection.Horizontal; ilist.VerticalAlignment = Enum.VerticalAlignment.Center
+    ilist.HorizontalAlignment = Enum.HorizontalAlignment.Center; ilist.SortOrder = Enum.SortOrder.LayoutOrder
+    ilist.Padding = UDim.new(0, 4); ilist.Parent = ipanel
+    local iText, iIcon = mkText(ipanel, 1), mkIcon(ipanel, 2)
+
+    local function itemInfo(m)       -- display name + icon: ItemModules[<model name>].Name / .Icon, with the model name as a fallback
+        local mods = RS:FindFirstChild("ItemModules")
+        local d = moduleData(mods and mods:FindFirstChild(m.Name))
+        local nm = d and type(d.Name) == "string" and d.Name ~= "" and d.Name or nil
+        if not nm then nm = m.Name:gsub("(%l)(%u)", "%1 %2") end
+        local icon = d and type(d.Icon) == "string" and d.Icon ~= "" and d.Icon or nil
+        if not icon and m.Name == "Tape" then icon = ART.Tape end
+        return nm, icon
+    end
+    local function itemColor(m)      -- same rule the Items ESP uses to color it, unless a custom color is set
+        local c
+        if HII.UseColor then c = HII.Color
+        else
+            local it = Cfg.Categories.Items
+            if it.PerItem then c = it.Colors[m.Name] or it.Fallback else c = it.Color end
+        end
+        if COLOR_MODES[c] then return animColors[c] or WHITE end
+        return typeof(c) == "Color3" and c or WHITE
+    end
+
+    local itemCache, itemAt = {}, 0
+    local function allItems()        -- refreshed twice a second: the Items folder of every room, and the shop slots in the elevators
+        local now = os.clock()
+        if now - itemAt < 0.5 then return itemCache end
+        itemAt = now
+        local out = {}
+        local function take(f)
+            for _, i in ipairs(f:GetChildren()) do
+                if (i:IsA("Model") or i:IsA("BasePart")) and i.Name ~= "GigiHoard" then out[#out + 1] = i end    -- the stash is not an item
+            end
+        end
+        local cr = Workspace:FindFirstChild("CurrentRoom")
+        for _, room in ipairs(cr and cr:GetChildren() or {}) do
+            local f = room:FindFirstChild("Items")
+            if f then take(f) end
+        end
+        local els = Workspace:FindFirstChild("Elevators")
+        for _, e in ipairs(els and els:GetChildren() or {}) do
+            for _, side in ipairs({ e:FindFirstChild("DandyStore"), at(e, "Otherside", "Shop") }) do
+                for _, slot in ipairs(side and side:GetChildren() or {}) do
+                    if slot.Name:find("^Slot%d") or slot.Name == "HolidayItemSlot" then take(slot) end
+                end
+            end
+        end
+        itemCache = out
+        return out
+    end
+
+    local bigPart = setmetatable({}, { __mode = "k" })     -- [item] = its biggest visible part, which is what gets pointed at
+    local function mainPart(i)
+        local p = bigPart[i]
+        if p and p.Parent then return p end
+        local best, bv = nil, -1
+        local function consider(x)
+            if x:IsA("BasePart") and x.Transparency < 0.95 then
+                local sz = x.Size
+                local v = sz.X * sz.Y * sz.Z
+                if v > bv then best, bv = x, v end
+            end
+        end
+        if i:IsA("BasePart") then consider(i) else for _, d in ipairs(i:GetDescendants()) do consider(d) end end
+        bigPart[i] = best
+        return best
+    end
+    local function itemRect(i, cam)
+        local p = mainPart(i)
+        if not p then return nil, nil end
+        if cam:WorldToViewportPoint(p.Position).Z <= 0 then return nil, nil end
+        local x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
+        local cf, h = p.CFrame, p.Size * 0.5
+        for sx = -1, 1, 2 do for sy = -1, 1, 2 do for sz = -1, 1, 2 do
+            local v = cam:WorldToViewportPoint(cf * Vector3.new(h.X * sx, h.Y * sy, h.Z * sz))
+            if v.Z > 0 then
+                if v.X < x0 then x0 = v.X end; if v.X > x1 then x1 = v.X end
+                if v.Y < y0 then y0 = v.Y end; if v.Y > y1 then y1 = v.Y end
+            end
+        end end end
+        if x0 == math.huge then return nil, nil end
+        local cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        local w, hh = math.max(x1 - x0, 28), math.max(y1 - y0, 28)      -- small items are still easy to point at
+        return { x0 = cx - w / 2, y0 = cy - hh / 2, x1 = cx + w / 2, y1 = cy + hh / 2 }, p
+    end
+    local function itemBlocked(i, cam)
+        local p = mainPart(i)
+        if not p then return false end
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.FilterDescendantsInstances = allToons()
+        rp.IgnoreWater = true
+        local o = cam.CFrame.Position
+        local r = Workspace:Raycast(o, p.Position - o, rp)
+        return r ~= nil and not r.Instance:IsDescendantOf(i)
+    end
+
+    local icur
+    local function ihide() ipanel.Visible = false; icur = nil; api.currentItem = nil end
+    local function stepItem(mp, cam)
+        if not HII.Enabled then if ipanel.Visible then ihide() end; return end
+        local best, bestRect, bestDist = nil, nil, math.huge
+        local camPos = cam.CFrame.Position
+        for _, i in ipairs(allItems()) do
+            if i.Parent and (api.forceItem == nil or api.forceItem == i) then
+                local r, p = itemRect(i, cam)
+                if r then
+                    local pd = (i == icur) and 8 or 0
+                    local hit = api.forceItem == i or (mp.X >= r.x0 - pd and mp.X <= r.x1 + pd and mp.Y >= r.y0 - pd and mp.Y <= r.y1 + pd)
+                    if hit then
+                        local dist = (p.Position - camPos).Magnitude
+                        if dist < bestDist and (HII.ThroughWalls or api.forceItem == i or not itemBlocked(i, cam)) then best, bestRect, bestDist = i, r, dist end
+                    end
+                end
+            end
+        end
+        if not best then if ipanel.Visible then ihide() end; return end
+        icur = best; api.currentItem = best
+        local nm, icon = itemInfo(best)
+        local sc = HII.Scale
+        local ts, isz = math.max(8, math.floor(16 * sc + 0.5)), math.max(8, math.floor(24 * sc + 0.5))
+        ilist.Padding = UDim.new(0, math.max(1, math.floor(4 * sc + 0.5)))
+        local showName, showIcon = HII.Show.Name and nm ~= nil, HII.Show.Icon and icon ~= nil
+        iText.Visible = showName
+        if showName then iText.Text = nm; iText.TextSize = ts; iText.TextColor3 = itemColor(best) end
+        iIcon.Visible = showIcon
+        if showIcon then iIcon.Size = UDim2.fromOffset(isz, isz); if iIcon.Image ~= icon then iIcon.Image = icon end end
+        if not (showName or showIcon) then if ipanel.Visible then ihide() end; return end
+        ipanel.Visible = true
+        local sz, vp = ipanel.AbsoluteSize, cam.ViewportSize
+        local pos
+        if HII.Anchor == "At Cursor" then pos = Vector2.new(mp.X + 18, mp.Y + 18)
+        elseif HII.Anchor == "Above Item" then pos = Vector2.new((bestRect.x0 + bestRect.x1) / 2 - sz.X / 2, bestRect.y0 - 4 - sz.Y)
+        else pos = Vector2.new((bestRect.x0 + bestRect.x1) / 2 - sz.X / 2, (bestRect.y0 + bestRect.y1) / 2 - sz.Y / 2) end
+        ipanel.Position = UDim2.fromOffset(math.floor(math.clamp(pos.X, 4, math.max(4, vp.X - sz.X - 4))), math.floor(math.clamp(pos.Y, 4, math.max(4, vp.Y - sz.Y - 4))))
+    end
+
     connect(RunService.RenderStepped, function()
-        local ok, err = pcall(step)
+        local ok, err = pcall(function()
+            local toonShown = step()
+            local cam = Workspace.CurrentCamera
+            if toonShown or not cam then       -- a Toon you are pointing at wins over an item behind it
+                if ipanel.Visible then ihide() end
+            else
+                stepItem(UIS:GetMouseLocation(), cam)
+            end
+        end)
         if not ok and not warned then warned = true; warn("[Tony Script Palace Hover Info] " .. tostring(err)) end
     end)
 
@@ -1361,10 +1528,13 @@ Features.hoverinfo = (function()
             elseif type(v) == type(dst[k]) then dst[k] = v end
         end
     end
-    function api.serialize() return ser(HI) end
+    function api.serialize() local t = ser(HI); t.Items = ser(HII); return t end
     function api.apply(data)
         if type(data) ~= "table" then return end
         applyInto(HI, data)
+        if type(data.Items) == "table" then applyInto(HII, data.Items) end
+        if not table.find(ITEM_ANCHORS, HII.Anchor) then HII.Anchor = "On Item" end
+        HII.Scale = math.clamp(tonumber(HII.Scale) or 1, 0.5, 2)
         if not table.find(ANCHORS, HI.Anchor) then HI.Anchor = "On Toon" end
         if not table.find(HEART_STYLES, HI.Hearts) then HI.Hearts = "Fancy" end
         HI.Scale = math.clamp(tonumber(HI.Scale) or 1, 0.5, 2)
@@ -1896,7 +2066,7 @@ do
 
     ------------------------------------------------------------------
     -- SYNC ANIMATION SPEED WITH STATS (visual only, your screen only)
-    --   Walk / Run : humanoid speed compared to the toon's own walk / run speed from its ModuleScript in ReplicatedStorage.TowerData
+    --   Walk / Run : humanoid speed compared to the toon's own walk / run speed from its ModuleScript in ReplicatedStorage.SharedData.TowerData
     --                (exactly that speed = normal animation speed). Falls back to your WalkSpeed / RunSpeed stats if the module has none.
     --   Decode     : the extraction animation follows DecodeSpeedModifier.
     --   Ability    : ability animations follow your walk / run ratio while you move, and your decode speed while you extract.
@@ -1930,7 +2100,7 @@ do
         if as.base and as.base.ch == ch then return as.base end
         local b = { ch = ch, info = "no TowerData module for this toon, using your WalkSpeed / RunSpeed stats" }
         local mod = toonModule(ch)
-        local td = RS:FindFirstChild("TowerData")
+        local td = (RS:FindFirstChild("SharedData") and RS.SharedData:FindFirstChild("TowerData")) or RS:FindFirstChild("TowerData")
         local tm = td and mod and td:FindFirstChild(mod)
         if tm and tm:IsA("ModuleScript") then
             local ok, data = pcall(require, tm)
@@ -6463,6 +6633,16 @@ UI.hints = {
     ["Max Highlights"] = "Roblox only allows so many highlights at once. This is the cap.",
     ["Refresh Rate (sec)"] = "How often ESP rescans the map. Lower is snappier and a bit heavier.",
     ["Highlight Myself"] = "Highlights you too, for the self-obsessed.",
+    ["Enable Item Hover Info"] = "Master switch for the item card. Off means pointing at items does nothing.",
+    ["Item Hover Through Walls"] = "On: works even when a wall is in the way. Off: only items you could actually see.",
+    ["Item Card Position"] = "On Item sits over it, Above Item sits over the top of it, At Cursor follows your mouse.",
+    ["Item Hover Info Size"] = "Scales the item card's text and icon.",
+    ["Custom Item Text Color"] = "Off: the card uses the item's color from the Items ESP. On: it uses the color below.",
+    ["Item Hover Info Color"] = "Text color for the item card when Custom Item Text Color is on.",
+    ["Show Item Name"] = "The item's name.",
+    ["Show Item Icon"] = "The item's picture.",
+    ["Radius Transparency"] = "How see-through the radius discs and spheres are. 0 is solid, higher is fainter.",
+    ["Line Of Sight Transparency"] = "How see-through the Line Of Sight cone is, on its own. 0 is solid, higher is fainter.",
     ["Enable Hover Info"] = "Master switch for the hover card. Off means pointing at Toons does nothing.",
     ["Hover On Myself"] = "Lets the card show up when you point at your own Toon.",
     ["Hover Through Walls"] = "On: works even when a wall is in the way. Off: only Toons you could actually see.",
@@ -7085,6 +7265,25 @@ local function buildESPPage()
         shopCtl[#shopCtl + 1] = { t = "text", text = "Shop items are the things for sale in the elevator shop. Like Normal Items uses the same colors the item has in the rooms. By Tapes checks each item's price against your Tapes: one color if you can afford it, another if you can't. Normal Item Colors When I Have Enough shows the affordable ones in their normal color instead, and Only Highlight When I Have Enough hides the ones you can't afford. If the game won't tell us the price or your Tapes, the item just keeps its normal color."}
     end
     secs[#secs + 1] = { title = "Items", controls = itemCtl }
+    do   -- Item Hover Info (engine: the hover-info region, after config-system)
+        local H = Features.hoverinfo
+        local hi = H.Items
+        local function ht(text, tbl, key)
+            return { t = "toggle", text = text, get = function() return tbl[key] end, set = function(v) tbl[key] = v end }
+        end
+        secs[#secs + 1] = { title = "Item Hover Info", controls = {
+            ht("Enable Item Hover Info", hi, "Enabled"),
+            { t = "text", text = "Point your mouse at an item on the floor or in the shop to see its name and icon. The text uses the item's Items ESP color unless you pick your own below." },
+            ht("Item Hover Through Walls", hi, "ThroughWalls"),
+            { t = "dropdown", text = "Item Card Position", get = function() return hi.Anchor end,
+                options = function() return H.ITEM_ANCHORS end, set = function(o) hi.Anchor = o end },
+            { t = "slider", text = "Item Hover Info Size", min = 0.5, max = 2, dec = 2, get = function() return hi.Scale end, set = function(v) hi.Scale = v end },
+            ht("Custom Item Text Color", hi, "UseColor"),
+            { t = "color", text = "Item Hover Info Color", rainbow = true, get = function() return hi.Color end, set = function(v) hi.Color = v end,
+                default = function() return C(255, 255, 255) end },
+            ht("Show Item Name", hi.Show, "Name"), ht("Show Item Icon", hi.Show, "Icon"),
+        } }
+    end
 
     if it.PerItem then
         local ic = { { t = "text", text = "Tick the box to show an item, click the color square to change its color."} }
@@ -7134,7 +7333,7 @@ Features.twistedvis = (function()
             VisionRadius  = { On = false, Color = C(255, 255, 0),   Label = "Vision Radius" },
             LineOfSight   = { On = false, Color = C(255, 255, 255), Label = "Line Of Sight" },
         },
-        Shape = "Sphere", Style = "Filled", Thickness = 0.25, FillCone = false, HideLosChased = true, AlertMode = "Off", AlertColor = C(255, 0, 0), Transparency = 0.75, ThroughWalls = false, IncludeDessa = true,
+        Shape = "Sphere", Style = "Filled", Thickness = 0.25, FillCone = false, HideLosChased = true, AlertMode = "Off", AlertColor = C(255, 0, 0), RadiusTransparency = 0, LosTransparency = 0, ThroughWalls = false, IncludeDessa = true,
         Chase = { Mode = "Off", Style = "Default", MatchType = true, HideOnScreen = false, IncludeDessa = true },
     }
     local DEFAULT_COLORS = { HearingRadius = C(0, 255, 0), InstantRadius = C(255, 128, 0), KillRadius = C(255, 0, 0), VisionRadius = C(255, 255, 0), LineOfSight = C(255, 255, 255) }
@@ -7236,8 +7435,8 @@ Features.twistedvis = (function()
         for _, cfg in pairs(TV.Radii) do if cfg.On then return true end end
         return false
     end
-    local function look(a, color, z)
-        a.Color3 = color; a.Transparency = TV.Transparency; a.AlwaysOnTop = TV.ThroughWalls; a.ZIndex = z
+    local function look(a, color, z, tr)       -- tr: the radius or the line of sight transparency
+        a.Color3 = color; a.Transparency = tr; a.AlwaysOnTop = TV.ThroughWalls; a.ZIndex = z
     end
     local ARC_STEPS = 8
     -- Line Of Sight is a number like 0.4, not a distance. It reads as how much a Twisted has to be facing you to see you (1 = dead ahead only, 0 = a half circle,
@@ -7272,8 +7471,7 @@ Features.twistedvis = (function()
             local a = t.los[1]
             a.Adornee = root; a.Radius = vr; a.Height = 0.15; a.Angle = math.min(360, math.deg(half) * 2)
             a.CFrame = CFrame.new(0, -drop + 0.1, 0) * CFrame.Angles(math.pi / 2, 0, 0) * CFrame.Angles(0, 0, -(math.pi / 2 + half))
-            look(a, col, 5)
-            a.Transparency = math.max(TV.Transparency, 0.85)      -- always faint, so cones that cross don't turn into a glare
+            look(a, col, 5, TV.LosTransparency)
             return
         end
         local full = half >= math.pi - 0.001
@@ -7287,7 +7485,7 @@ Features.twistedvis = (function()
         local list = t.los
         local base = CFrame.new(0, -drop + 0.1, 0)
         local function place(a, cf, len)
-            a.Adornee = root; a.Radius = TV.Thickness / 2; a.Height = len; a.CFrame = cf; look(a, col, 5)
+            a.Adornee = root; a.Radius = TV.Thickness / 2; a.Height = len; a.CFrame = cf; look(a, col, 5, TV.LosTransparency)
         end
         local steps = full and ARC_STEPS * 2 or ARC_STEPS
         local span = full and 2 * math.pi or 2 * half
@@ -7338,7 +7536,7 @@ Features.twistedvis = (function()
                 part.Shape = sphere and Enum.PartType.Ball or Enum.PartType.Cylinder
             end
             part.Color = cfg.Color
-            part.Transparency = TV.Transparency
+            part.Transparency = TV.RadiusTransparency
             part.Size = sphere and Vector3.new(v * 2, v * 2, v * 2) or Vector3.new(0.15, v * 2, v * 2)      -- a cylinder part's axis is its X, so the disc is turned up on its side below
             e.root, e.drop, e.sphere = root, drop, sphere
             followList[e] = true
@@ -7362,7 +7560,7 @@ Features.twistedvis = (function()
                 end
             end
         end
-        for _, a in ipairs(e.list) do a.Adornee = root; look(a, cfg.Color, z) end
+        for _, a in ipairs(e.list) do a.Adornee = root; look(a, cfg.Color, z, TV.RadiusTransparency) end
     end
     local function sweepRadii()
         local seen = {}
@@ -7503,13 +7701,14 @@ Features.twistedvis = (function()
                 default = function() return DEFAULT_COLORS[key] end }
             if key == "LineOfSight" then
                 rc[#rc + 1] = { t = "toggle", text = "Fill In Line Of Sight Cone", get = function() return TV.FillCone end, set = function(v) TV.FillCone = v end }
+                rc[#rc + 1] = { t = "slider", text = "Line Of Sight Transparency", min = 0, max = 0.95, dec = 2, get = function() return TV.LosTransparency end, set = function(v) TV.LosTransparency = v end }
                 rc[#rc + 1] = { t = "toggle", text = "Hide While That Twisted Is Chasing Me", get = function() return TV.HideLosChased end, set = function(v) TV.HideLosChased = v end }
                 rc[#rc + 1] = { t = "dropdown", text = "Line Of Sight Alert", get = function() return TV.AlertMode end, options = function() return ALERT_MODES end, set = function(o) TV.AlertMode = o; refreshPage() end }
                 rc[#rc + 1] = { t = "color", text = "Line Of Sight Alert Color", rainbow = false, get = function() return TV.AlertColor end, set = function(v) TV.AlertColor = v end, default = function() return C(255, 0, 0) end }
                 rc[#rc + 1] = { t = "text", text = "Line Of Sight Alert turns that Twisted's cone to the alert color while you are standing in it. The second choice only does it for a Twisted that is also chasing you (its Chasing flag is on and its ChasingValue is you). \"In it\" means within its Vision Radius and in front of it by its Line Of Sight number; walls aren't checked, so it can go red when something is in the way." }
             end
         end
-        rc[#rc + 1] = { t = "slider", text = "Transparency", min = 0, max = 0.95, dec = 2, get = function() return TV.Transparency end, set = function(v) TV.Transparency = v end }
+        rc[#rc + 1] = { t = "slider", text = "Radius Transparency", min = 0, max = 0.95, dec = 2, get = function() return TV.RadiusTransparency end, set = function(v) TV.RadiusTransparency = v end }
         rc[#rc + 1] = { t = "toggle", text = "Show Through Walls", get = function() return TV.ThroughWalls end, set = function(v) TV.ThroughWalls = v end }
         rc[#rc + 1] = { t = "toggle", text = "Include Twisted Dessa", get = function() return TV.IncludeDessa end, set = function(v) TV.IncludeDessa = v end }
         secs[#secs + 1] = { title = "Radius Visualizers", controls = rc }
@@ -7532,7 +7731,7 @@ Features.twistedvis = (function()
         local r = {}
         for k, cfg in pairs(TV.Radii) do r[k] = { On = cfg.On, Color = hexOf(cfg.Color) } end
         local c = TV.Chase
-        return { Radii = r, Shape = TV.Shape, Style = TV.Style, Thickness = TV.Thickness, FillCone = TV.FillCone, HideLosChased = TV.HideLosChased, AlertMode = TV.AlertMode, AlertColor = hexOf(TV.AlertColor), Transparency = TV.Transparency, ThroughWalls = TV.ThroughWalls, IncludeDessa = TV.IncludeDessa,
+        return { Radii = r, Shape = TV.Shape, Style = TV.Style, Thickness = TV.Thickness, FillCone = TV.FillCone, HideLosChased = TV.HideLosChased, AlertMode = TV.AlertMode, AlertColor = hexOf(TV.AlertColor), RadiusTransparency = TV.RadiusTransparency, LosTransparency = TV.LosTransparency, ThroughWalls = TV.ThroughWalls, IncludeDessa = TV.IncludeDessa,
             Chase = { Mode = c.Mode, Style = c.Style, MatchType = c.MatchType, HideOnScreen = c.HideOnScreen, IncludeDessa = c.IncludeDessa } }
     end
     local function apply(d)
@@ -7553,7 +7752,8 @@ Features.twistedvis = (function()
         if type(d.HideLosChased) == "boolean" then TV.HideLosChased = d.HideLosChased end
         if table.find(ALERT_MODES, d.AlertMode) then TV.AlertMode = d.AlertMode end
         TV.AlertColor = colorOf(d.AlertColor) or TV.AlertColor
-        if type(d.Transparency) == "number" then TV.Transparency = math.clamp(d.Transparency, 0, 0.95) end
+        if type(d.RadiusTransparency) == "number" then TV.RadiusTransparency = math.clamp(d.RadiusTransparency, 0, 0.95) end
+        if type(d.LosTransparency) == "number" then TV.LosTransparency = math.clamp(d.LosTransparency, 0, 0.95) end
         if type(d.ThroughWalls) == "boolean" then TV.ThroughWalls = d.ThroughWalls end
         if type(d.IncludeDessa) == "boolean" then TV.IncludeDessa = d.IncludeDessa end
         local c, s = TV.Chase, d.Chase
@@ -9711,7 +9911,7 @@ local function libLabel(e) return e.toon .. " (" .. e.skin .. ")" end
 -- vote icons for ALL toons come straight from the game's own data
 local function towerIcons()
     local out = {}
-    local td = RS:FindFirstChild("TowerData")
+    local td = (RS:FindFirstChild("SharedData") and RS.SharedData:FindFirstChild("TowerData")) or RS:FindFirstChild("TowerData")
     if td then
         for _, m in ipairs(td:GetChildren()) do
             if m:IsA("ModuleScript") then
@@ -9901,7 +10101,7 @@ function Ctx:applyIcon(src)
         if d and d:IsA("Decal") then self:setD(d, "Texture", content) end
         if self.origIcon then self.iconMap[self.origIcon] = content end
         local mod = identity(self.model).ModuleName
-        local td = RS:FindFirstChild("TowerData")
+        local td = (RS:FindFirstChild("SharedData") and RS.SharedData:FindFirstChild("TowerData")) or RS:FindFirstChild("TowerData")
         local tm = td and mod and td:FindFirstChild(tostring(mod))
         if tm then
             local ok, data = pcall(require, tm)
@@ -13853,7 +14053,7 @@ local ESP_GROUPS = {
     ["Machines"] = { g = "Objects" }, ["Twisted Gigi's Stash"] = { g = "Objects", r = "Gigi's Stash" }, ["Star Pillows"] = { g = "Objects" },
     ["Bookshelves"] = { g = "Objects" }, ["Trick or Treat Doors"] = { g = "Objects" }, ["Elevator"] = { g = "Objects" },
     ["Glitter Glue Puddle"] = { g = "Objects", r = "Glitter Glue" },
-    ["Items"] = { g = "Items" }, ["Item Colors"] = { g = "Items" },
+    ["Items"] = { g = "Items" }, ["Item Colors"] = { g = "Items" }, ["Item Hover Info"] = { g = "Items", r = "Item Hover" },
     ["Twisted Sprout's Tendrils"] = { g = "Hazards", r = "Sprout's Tendrils" },   -- the full name is 25 characters, too wide for the rail in most skins
     ["Twisted Blot's Hands"] = { g = "Hazards", r = "Blot's Hands" },
     ["Twisted Razzle & Dazzle's Vines"] = { g = "Hazards", r = "Razzle's Vines" },   -- the full name is 156px wide in some skins, the rail text area is 148px
