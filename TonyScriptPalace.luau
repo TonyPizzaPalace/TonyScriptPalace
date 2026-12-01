@@ -4,7 +4,7 @@
     Made for Dandy's World only, and for the Real executor.
 
     Tabs
-        Gameplay   ESP | Visualizers | Movement | Teleportation | World | Screen | Automation
+        Gameplay   ESP | Visualizers | Movement | Teleportation | World | Screen | Automation | Card Shop
         Fun        Customizer | Sound | Skill Checks | Pursuer | Chat | Camera | Animations | Character
         Configs
         Options    Appearance | Keybinds
@@ -13985,6 +13985,365 @@ Binds.buildPage = buildBindsPage
 end
 
 --#endregion binds
+--#region page-cardshop
+----------------------------------------------------------------------
+-- CARD SHOP PAGE (Gameplay > Card Shop): buy Dioda's cards from the hub.
+-- Every card is a ModuleScript in ReplicatedStorage.SharedData.CardData.Cards. The page reads them through the game's own CardData
+-- module, so it shows the in-game name (Adrenaline shows as Turbo), the icon, description, rarity, type, usage, target and pool.
+-- Prices, requirements, seasons and the limited (rotating) shop all come from the game's own modules, so this follows the same rules the
+-- real shop does. Buying sends the same call the shop's Buy button does: RemoteFunction:InvokeServer("BuyCard", "<ModuleScriptName>").
+-- No new top-level locals (the hub is close to Luau's local limit): everything lives inside one function that runs right away.
+-- The only things it hands out are UI.cardshop (the page and the buy function) and builders.cardicon (the picture row).
+----------------------------------------------------------------------
+UI.cardshop = (function()
+    local CS = { sel = nil, search = "", show = "Not Owned", rarity = "All", ctype = "All", effects = false, busyAt = -100 }
+    local MODS = {}
+    local API = {}
+    local SHOWS = { "Not Owned", "Can Buy Now", "Owned", "All Cards" }
+    local RARITIES = { "All", "Common", "Rare", "Legendary" }
+    local RCOL = { Common = C(185, 190, 200), Rare = C(70, 155, 255), Legendary = C(255, 185, 30) }
+    local FALLBACK_PRICE = { Common = 500, Rare = 1000, Legendary = 2500 }      -- only used if the game's own price function can't be read
+
+    -- finding the game's modules (looked up when needed, and only kept once they load) ---------------------------------------------------
+    local PATHS = {
+        cards   = { ReplicatedStorage, "SharedData.CardData" },
+        shop    = { ReplicatedStorage, "SharedData.Shops.Cards" },
+        avail   = { ReplicatedStorage, "Modules.CardShopAvailability" },
+        holiday = { ReplicatedStorage, "SharedData.HolidayEventConfig" },
+        data    = { ReplicatedStorage, "Modules.MyDataController" },
+        req     = { LP, "PlayerGui.MainGui.Modules.RequirementModule" },
+    }
+    local function dig(root, path)
+        local o = root
+        for seg in path:gmatch("[^%.]+") do o = o and o:FindFirstChild(seg) end
+        return o
+    end
+    local function mod(key)
+        if MODS[key] then return MODS[key] end
+        local p = PATHS[key]
+        local inst = p and dig(p[1], p[2])
+        if inst then
+            local ok, v = pcall(require, inst)
+            if ok and type(v) == "table" then MODS[key] = v end
+        end
+        return MODS[key]
+    end
+    local function dataAt(path)           -- your own save data, the same place the game's shop reads it from
+        local d = mod("data")
+        if not d or not d.getDataFromPath then return nil end
+        local ok, v = pcall(d.getDataFromPath, d, path)
+        if ok then return v end
+        return nil
+    end
+
+    -- small helpers ------------------------------------------------------------------------------------------------------------------------
+    local function comma(n)
+        local s = tostring(math.floor(tonumber(n) or 0))
+        while true do
+            local r
+            s, r = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
+            if r == 0 then break end
+        end
+        return s
+    end
+    local function pretty(t) return (tostring(t or "?"):gsub("(%l)(%u)", "%1 %2")) end     -- TwistedBehavior -> Twisted Behavior
+    local function currency() local sh = mod("shop"); return (sh and sh.CurrencyKey) or "Ambrosia" end
+    local function ambrosia() return tonumber(dataAt(currency())) or 0 end
+    local function priceOf(card)
+        local sh = mod("shop")
+        if sh and sh.GetPrice then
+            local ok, p = pcall(sh.GetPrice, card)
+            if ok and tonumber(p) then return tonumber(p) end
+        end
+        return (sh and sh.PriceByRarity and sh.PriceByRarity[card.Rarity]) or FALLBACK_PRICE[card.Rarity] or 0
+    end
+    local function rarityColor(r)
+        local col = RCOL[r] or T.text
+        if not (T.dark or T.kind == "xmb") then col = col:Lerp(BLACK, 0.38) end       -- the light skins need darker colors to read
+        return col
+    end
+
+    -- the cards ----------------------------------------------------------------------------------------------------------------------------
+    local function allCards()             -- every card the shop could sell. Dessa's in-run offers (Pool = DessaOffer) are not shop cards.
+        local cd = mod("cards")
+        local out = {}
+        if not cd or not cd.getAll then return out end
+        local ok, all = pcall(cd.getAll)
+        if not ok or type(all) ~= "table" then return out end
+        for _, c in ipairs(all) do
+            if c.Pool == "Player" then out[#out + 1] = c end
+        end
+        table.sort(out, function(a, b) return tostring(a.Name) < tostring(b.Name) end)
+        return out
+    end
+    local function cardById(id)
+        local cd = mod("cards")
+        if not (cd and cd.get and id) then return nil end
+        local ok, c = pcall(cd.get, id)
+        if ok and type(c) == "table" then return c end
+        return nil
+    end
+    local function ownedSet()
+        local s = {}
+        for _, id in ipairs(dataAt("CardsOwned") or {}) do s[id] = true end
+        return s
+    end
+    local function onDisplay(id)          -- the three cards in the limited shop right now
+        local f = ReplicatedStorage:FindFirstChild("CardsOnDisplay")
+        if not f then return false end
+        for i = 1, 3 do
+            if f:GetAttribute("Card" .. i) == id then return true end
+        end
+        return false
+    end
+    local function unmetRequirements(card)   -- e.g. "100% Research on Twisted Sprout (60/100)"
+        local out, unknown = {}, false
+        local cd, rq = mod("cards"), mod("req")
+        local okL, list = false, nil
+        if cd and cd.Schema and cd.Schema.getRequirements then okL, list = pcall(cd.Schema.getRequirements, card) end
+        if not okL or type(list) ~= "table" then return out, cd == nil end
+        for _, r in ipairs(list) do
+            local checked = false
+            if rq and rq.CheckRequirement then
+                local ok, res = pcall(rq.CheckRequirement, r[1], r[2], r[3])
+                if ok and type(res) == "table" then
+                    checked = true
+                    if not res[1] then
+                        local okT, txt = pcall(rq.TranslateRequirement, r[1], r[2], r[3])
+                        out[#out + 1] = string.format("%s (%s/%s)", okT and tostring(txt) or tostring(r[1]), tostring(res[2]), tostring(res[3]))
+                    end
+                end
+            end
+            if not checked then unknown = true end
+        end
+        return out, unknown
+    end
+
+    -- can this card be bought right now? -> kind ("owned" | "locked" | "money" | "ok"), text for the status line, canBuy
+    local function status(card, owned)
+        owned = owned or ownedSet()
+        if dataAt("CardsOwned") == nil then return "locked", "Your save data hasn't loaded yet. Give it a moment and press Refresh.", false end
+        if owned[card.Id] then return "owned", "You already own this card.", false end
+        local why, locked = {}, false
+        local unmet, unknown = unmetRequirements(card)
+        for _, t in ipairs(unmet) do why[#why + 1] = t; locked = true end
+        local av, hol = mod("avail"), mod("holiday")
+        if av then
+            local okR, rotating = pcall(av.isRotatingOnly, card)
+            if okR and rotating and not onDisplay(card.Id) then
+                why[#why + 1] = "Only sold in the limited shop, and it isn't on display right now"; locked = true
+            end
+            if hol then
+                local okS, inSeason = pcall(av.isInSeason, card, hol.IsSeasonActive)
+                if okS and inSeason == false then
+                    why[#why + 1] = "Out of season (" .. tostring(card.Seasonal or "event") .. ")"; locked = true
+                end
+            end
+        end
+        local price, have = priceOf(card), ambrosia()
+        if have < price then
+            why[#why + 1] = string.format("Needs %s more %s (you have %s, it costs %s)", comma(price - have), currency(), comma(have), comma(price))
+        end
+        if #why > 0 then return locked and "locked" or "money", "Can't buy this yet:\n- " .. table.concat(why, "\n- "), false end
+        local left = string.format("Ready to buy for %s %s. You'd have %s left.", comma(price), currency(), comma(have - price))
+        if unknown then left = left .. " (The requirements couldn't be double-checked, so the server will decide.)" end
+        return "ok", left, true
+    end
+
+    -- buying -------------------------------------------------------------------------------------------------------------------------------
+    -- overridable so it can be tested without ever touching the real remote
+    API.remote = function()
+        local net = ReplicatedStorage:FindFirstChild("SharedUtils")
+        net = net and net:FindFirstChild("Network")
+        local rf = net and net:FindFirstChild("RemoteFunction")
+        if rf and rf:IsA("RemoteFunction") then return rf end
+        return nil
+    end
+
+    function API.buy(card)
+        if os.clock() - CS.busyAt < 8 then toast("The last purchase is still going through, hold on a moment.", "info"); return end
+        local _, text, can = status(card)
+        if not can then toast(card.Name .. ": " .. (text:gsub("\n%- ", " | "):gsub("\n", " ")), "err"); return end
+        local rf = API.remote()
+        if not rf then toast("Couldn't find the shop remote (ReplicatedStorage.SharedUtils.Network.RemoteFunction).", "err"); return end
+        CS.busyAt = os.clock()
+        task.spawn(function()
+            local ok, a, b = pcall(function() return rf:InvokeServer("BuyCard", card.Id) end)
+            CS.busyAt = -100
+            if not alive then return end
+            if ok and a == true then
+                toast((type(b) == "string" and b ~= "") and b or ("Bought " .. card.Name .. "."), "ok")
+            else
+                local msg = ok and ((type(b) == "string" and b) or (type(a) == "string" and a)) or tostring(a)
+                toast("Couldn't buy " .. card.Name .. ": " .. tostring(msg or "the server refused it."), "err")
+            end
+            task.delay(0.6, function() if alive and UI.current == "cardshop" then refreshPage() end end)
+        end)
+    end
+
+    -- the card picture row (icon with a rarity-colored frame, name and one-line subtitle) ----------------------------------------------------
+    builders.cardicon = function(parent, c, order)
+        local x = padX()
+        local row = New("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 108), LayoutOrder = order }, parent)
+        local img = New("ImageLabel", { BackgroundColor3 = (T.dark or T.kind == "xmb") and C(30, 30, 34) or C(232, 236, 244), BackgroundTransparency = 0.15,
+            BorderSizePixel = 0, Image = c.icon or "", ScaleType = Enum.ScaleType.Fit, Position = UDim2.fromOffset(x, 6), Size = UDim2.fromOffset(96, 96) }, row)
+        corner(img, 10); stroke(img, c.color or T.accent, 2.5, 0)
+        Label(row, c.name or "", UDim2.fromOffset(x + 108, 16), UDim2.new(1, -(x + 116), 0, 34), { font = T.F.bold, size = 26, color = c.color or T.text })
+        Label(row, c.sub or "", UDim2.fromOffset(x + 108, 54), UDim2.new(1, -(x + 116), 0, 22), { size = 15, color = T.dim })
+    end
+
+    -- the page -----------------------------------------------------------------------------------------------------------------------------
+    local function effectLines(card)      -- the card's raw Effects list, one line per effect
+        local out = {}
+        for i, e in ipairs(card.Effects or {}) do
+            local keys = {}
+            for k in pairs(e) do if k ~= "Kind" then keys[#keys + 1] = k end end
+            table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+            local parts = {}
+            for _, k in ipairs(keys) do
+                local v = e[k]
+                if type(v) == "table" then
+                    local ok, s = pcall(function() return HttpService:JSONEncode(v) end)
+                    v = ok and s or tostring(v)
+                end
+                parts[#parts + 1] = tostring(k) .. " = " .. tostring(v)
+            end
+            out[#out + 1] = string.format("%d. %s%s", i, tostring(e.Kind), #parts > 0 and (": " .. table.concat(parts, ", ")) or "")
+        end
+        return out
+    end
+
+    local function selectedSection(owned)
+        local card = cardById(CS.sel)
+        if not card then
+            return { title = "Selected Card", controls = {
+                { t = "text", text = "Pick a card from the Browse list to see its picture, what it does and whether you can buy it." },
+            } }
+        end
+        local cd = mod("cards")
+        local usage = tostring(card.Usage)
+        if cd and cd.Schema and cd.Schema.usageLabel then
+            local ok, lbl = pcall(cd.Schema.usageLabel, card)
+            if ok and lbl and tostring(lbl) ~= usage then usage = tostring(lbl) .. " (" .. usage .. ")" end
+        end
+        local price = priceOf(card)
+        local isOwned = owned[card.Id] == true
+        local controls = {
+            { t = "cardicon", icon = card.Icon, name = tostring(card.Name), color = rarityColor(card.Rarity), sub = tostring(card.Rarity) .. "  -  " .. pretty(card.Type) },
+            { t = "text", text = tostring(card.Description or "") },
+            { t = "readout", text = "Rarity", get = function() return tostring(card.Rarity) end },
+            { t = "readout", text = "Type", get = function() return pretty(card.Type) end },
+            { t = "readout", text = "Usage", get = function() return usage end },
+            { t = "readout", text = "Target", get = function() return tostring(card.Target) end },
+            { t = "readout", text = "Pool", get = function() return tostring(card.Pool) end },
+        }
+        if type(card.Tags) == "table" and #card.Tags > 0 then
+            controls[#controls + 1] = { t = "readout", text = "Tags", get = function() return table.concat(card.Tags, ", ") end }
+        end
+        controls[#controls + 1] = { t = "readout", text = "Price", get = function() return comma(price) .. " " .. currency() end }
+        controls[#controls + 1] = { t = "readout", text = "Internal Name", get = function() return tostring(card.Id) end }
+        controls[#controls + 1] = { t = "livetext", get = function()
+            local kind, text = status(card)
+            return (kind == "locked" and "bad") or (kind == "money" and "warn") or "safe", text
+        end }
+        controls[#controls + 1] = { t = "buttons", items = {
+            { label = isOwned and "Owned" or ("Buy For " .. comma(price)), style = "green", confirm = not isOwned, fn = function() API.buy(card) end },
+            { label = "Refresh", fn = function() refreshPage() end },
+        } }
+        controls[#controls + 1] = { t = "toggle", text = "Show Raw Effects", nobind = true, get = function() return CS.effects end,
+            set = function(v) CS.effects = v; refreshPage() end }
+        if CS.effects then
+            controls[#controls + 1] = { t = "text", text = "What the game does under the hood. The description above is the plain-English version." }
+            for _, line in ipairs(effectLines(card)) do controls[#controls + 1] = { t = "text", text = line } end
+        end
+        return { title = "Selected Card", controls = controls }
+    end
+
+    function API.build()
+        local cards = allCards()
+        if #cards == 0 then
+            return { { title = "Browse Cards", controls = {
+                { t = "text", text = "Couldn't read the game's card data (ReplicatedStorage.SharedData.CardData). This page only works in Dandy's World, and only once you're in the lobby or a run." },
+                { t = "buttons", items = { { label = "Try Again", fn = function() refreshPage() end } } },
+            } } }
+        end
+        local owned = ownedSet()
+
+        -- filter, then label every card that is left
+        local typeSet, types = {}, { "All" }
+        for _, c in ipairs(cards) do
+            local p = pretty(c.Type)
+            if not typeSet[p] then typeSet[p] = true; types[#types + 1] = p end
+        end
+        table.sort(types, function(a, b)
+            if a == b then return false end
+            if a == "All" then return true end
+            if b == "All" then return false end
+            return a < b
+        end)
+        local q = CS.search:lower()
+        local items, idOf, labelOf = {}, {}, {}
+        for _, card in ipairs(cards) do
+            local keep = true
+            if CS.rarity ~= "All" and card.Rarity ~= CS.rarity then keep = false end
+            if keep and CS.ctype ~= "All" and pretty(card.Type) ~= CS.ctype then keep = false end
+            if keep and CS.show == "Not Owned" and owned[card.Id] then keep = false end
+            if keep and CS.show == "Owned" and not owned[card.Id] then keep = false end
+            if keep and q ~= "" then
+                local hay = (tostring(card.Name) .. " " .. tostring(card.Id) .. " " .. tostring(card.Description or "")):lower()
+                if not hay:find(q, 1, true) then keep = false end
+            end
+            local kind, can = nil, false
+            if keep then
+                local k, _txt, cb = status(card, owned)
+                kind, can = k, cb
+                if CS.show == "Can Buy Now" and not can then keep = false end
+            end
+            if keep then
+                local tag = (kind == "owned" and "  [Owned]") or (kind == "locked" and "  [Locked]") or (can and "  [Can Buy]") or ""
+                local label = string.format("%s  (%s, %s)%s", tostring(card.Name), tostring(card.Rarity), comma(priceOf(card)), tag)
+                items[#items + 1] = label; idOf[label] = card.Id; labelOf[card.Id] = label
+            end
+        end
+
+        local sh = mod("shop")
+        local by = (sh and sh.PriceByRarity) or FALLBACK_PRICE
+        local browse = { title = "Browse Cards", controls = {
+            { t = "text", text = "Buy Dioda's cards from here, without walking to her shop. Pick a card to see its picture and what it does, then press Buy twice to confirm. Before it sends anything it checks what the shop checks (you don't own it yet, Research requirements, seasons, the limited shop and your " .. currency() .. "), and the server still has the final say. Prices: Common " .. comma(by.Common or 500) .. ", Rare " .. comma(by.Rare or 1000) .. ", Legendary " .. comma(by.Legendary or 2500) .. ". Dessa's in-run offers aren't shop cards, so they're not listed." },
+            { t = "readout", text = "Your " .. currency(), get = function() return comma(ambrosia()) end },
+            { t = "readout", text = "Cards Owned", get = function()
+                local have, o = 0, ownedSet()
+                for _, c in ipairs(cards) do if o[c.Id] then have = have + 1 end end
+                return have .. " / " .. #cards
+            end },
+            { t = "input", text = "Search", placeholder = "Name, description or internal name (press Enter)", get = function() return CS.search end,
+                set = function(txt, enter) CS.search = trim(txt); if enter then refreshPage() end end },
+            { t = "dropdown", text = "Show", get = function() return CS.show end, options = function() return SHOWS end,
+                set = function(o) CS.show = o; refreshPage() end },
+            { t = "dropdown", text = "Rarity", get = function() return CS.rarity end, options = function() return RARITIES end,
+                set = function(o) CS.rarity = o; refreshPage() end },
+            { t = "dropdown", text = "Type", get = function() return CS.ctype end, options = function() return types end,
+                set = function(o) CS.ctype = o; refreshPage() end },
+            { t = "text", text = items[1] and (#items .. " of " .. #cards .. " cards shown. [Can Buy] means you meet everything right now, [Locked] means a requirement, season or the limited shop is in the way.") or "" },
+            { t = "list", items = function() return items end, selected = function() return CS.sel and labelOf[CS.sel] or nil end,
+                empty = "No cards match. Try a different Show, Rarity, Type or search.",
+                onSelect = function(label)
+                    local id = idOf[label]
+                    if not id then return end
+                    CS.sel = id
+                    if not UI.pinned then UI.sel.cardshop = "Shop|Selected Card" end      -- narrow window: jump to the card's page
+                    refreshPage()
+                end },
+        } }
+        return { browse, selectedSection(owned) }
+    end
+
+    -- exposed too so you can poke at it from the console: getgenv().TonyScriptPalace.UI.cardshop
+    API.status, API.allCards, API.cardById, API.price, API.state = status, allCards, cardById, priceOf, CS
+    return API
+end)()
+
+--#endregion page-cardshop
 --#region tabs
 do
 -- every master switch in one entry. Configs saved before this existed have no "switches" entry, so loading one of those leaves your switches alone.
@@ -14117,6 +14476,7 @@ UI.tabs = {
     { id = "world",      name = "World",        cat = "gameplay", icon = "world",      build = buildWorldPage },
     { id = "screen",     name = "Screen",       cat = "gameplay", icon = "esp",        build = buildScreenPage },
     { id = "automation", name = "Automation",   cat = "gameplay", icon = "automation", build = buildAutomationPage },
+    { id = "cardshop",   name = "Card Shop",    cat = "gameplay", icon = "world",      build = grouped(UI.cardshop.build, { ["Browse Cards"] = { g = "Shop", t = "Browse" }, ["Selected Card"] = { g = "Shop", pin = true } }) },
     -- Fun   (the id "fun" is the Skill Checks page; it is kept so saved keybinds for its toggles still find them)
     { id = "customizer", name = "Customizer",   cat = "fun",      icon = "customizer", build = grouped(Cust.build, CUSTOMIZER_GROUPS) },
     { id = "sound",      name = "Sound",        cat = "fun",      icon = "fun",        build = grouped(UI.snd.build, SOUND_GROUPS) },
