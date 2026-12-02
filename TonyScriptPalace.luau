@@ -787,7 +787,7 @@ local Speed = {
     Enabled = false, Mode = "Additive", Step = "Units", Floor = 0, Limit = 0, Cap = false, Auto = true,
     Add = { WalkAll = 0, WalkOdd = 0, WalkEven = 0, RunAll = 0, RunOdd = 0, RunEven = 0 },   -- speed units
     Mul = { WalkAll = 0, WalkOdd = 0, WalkEven = 0, RunAll = 0, RunOdd = 0, RunEven = 0 },   -- percent
-    Anim = { On = false, Ability = true },   -- sync animation speed with stats (Ability = ability animations follow your speed while you move or decode)
+    Anim = { On = false, Ability = true, LocalOnly = false },   -- sync animation speed with stats (Ability = ability animations follow your speed while you move or decode; LocalOnly = only your own screen gets the changed speed, other players keep seeing the game's normal speed)
     Blackout = { Mode = "Off", Sound = true, Eyes = true, Lights = true, Bulbs = true },   -- fake blackout: Off / Every Floor / Always
 }
 -- Infinite Stamina: Infinite = fake-run when out of stamina, ShowActual = stop faking the stamina bar,
@@ -1890,7 +1890,10 @@ do
         local sp = (ov and (ov:IsA("NumberValue") or ov:IsA("IntValue"))) and ov.Value or 1
         -- Animation Sync leaves this track alone (it is ours and this function owns its speed), so the sync multiplier is applied here
         local want = sp * ((an.mult and an.mult > 0) and an.mult or 1)
-        if math.abs(tr.Speed - want) > 1e-4 then tr:AdjustSpeed(want) end
+        an.baseSpeed = sp                      -- the speed other players should see (Local Only mode puts this back after each frame's animation step)
+        -- Shared mode: every AdjustSpeed is sent to the other players, so ignore changes under 1.5% instead of re-sending a tiny wobble every frame
+        local thr = Speed.Anim.LocalOnly and 1e-4 or math.max(1e-4, want * 0.015)
+        if math.abs(tr.Speed - want) > thr then tr:AdjustSpeed(want) end
     end
 
     -- Sprint icon (the game shows it while you really sprint)
@@ -2084,7 +2087,7 @@ do
     --   Idle (and everything else) is never touched.
     -- The game's own track speed is remembered per track, so nothing compounds and turning it off puts everything back.
     ------------------------------------------------------------------
-    local as = { orig = setmetatable({}, { __mode = "k" }), wrote = setmetatable({}, { __mode = "k" }), names = {}, ch = nil, active = false, base = nil }
+    local as = { orig = setmetatable({}, { __mode = "k" }), wrote = setmetatable({}, { __mode = "k" }), prio = setmetatable({}, { __mode = "k" }), names = {}, ch = nil, active = false, base = nil }
     SP.animSt = { on = false, text = "Off" }
     local WALK_KEYS = { "walkspeed", "basewalkspeed", "walk", "speed" }
     local RUN_KEYS = { "runspeed", "baserunspeed", "sprintspeed", "run" }
@@ -2165,10 +2168,24 @@ do
             local o = as.orig[tr]
             pcall(function() if o and tr.Speed == w then tr:AdjustSpeed(o) end end)
         end
-        table.clear(as.wrote); table.clear(as.orig)
+        for tr, pr in pairs(as.prio) do pcall(function() tr.Priority = pr end) end
+        table.clear(as.wrote); table.clear(as.orig); table.clear(as.prio)
         SP.animSt = { on = false, text = "Off" }
     end
     SP.animRestore = animRestore
+    -- Local Only mode: animations are stepped by the engine AFTER the render step (where animSync writes the fast speeds) and the speed is
+    -- sent to other players at the end of the frame, so putting the game's own speed back on Heartbeat keeps the fast look on your screen only.
+    local localConn = RunService.Heartbeat:Connect(function()
+        if not alive then return end
+        if not (Speed.Anim.On and Speed.Anim.LocalOnly and as.active) then return end
+        for tr, w in pairs(as.wrote) do
+            local o = as.orig[tr]
+            if o then pcall(function() if math.abs(tr.Speed - o) > 1e-4 then tr:AdjustSpeed(o) end end) end
+        end
+        local ft = an.track
+        if ft and an.baseSpeed then pcall(function() if math.abs(ft.Speed - an.baseSpeed) > 1e-4 then ft:AdjustSpeed(an.baseSpeed) end end) end
+    end)
+    SP.animLocalConn = localConn
     local function animSync(ch, hum, stats, running)
         local A = Speed.Anim
         local animator = hum:FindFirstChildOfClass("Animator")
@@ -2200,11 +2217,26 @@ do
             local kind = animKind(ch, tr)
             local m = kind and mult[kind]
             if m then
+                -- Shared mode, extraction: the other players' game already plays its own Decode copy at the normal speed, and the same priority makes
+                -- it blend with your replicated (faster) copy = choppy. One priority above, yours simply wins on their screen.
+                if kind == "Decode" and not A.LocalOnly then
+                    if tr.Priority ~= Enum.AnimationPriority.Action4 then as.prio[tr] = as.prio[tr] or tr.Priority; tr.Priority = Enum.AnimationPriority.Action4 end
+                elseif as.prio[tr] then
+                    tr.Priority = as.prio[tr]; as.prio[tr] = nil
+                end
                 local lastW = as.wrote[tr]
-                if lastW == nil or math.abs(tr.Speed - lastW) > 1e-4 then as.orig[tr] = tr.Speed end   -- first time we see it, or the game changed it
+                if lastW == nil or math.abs(tr.Speed - lastW) > 1e-4 then as.orig[tr] = tr.Speed end   -- first time we see it, or the game changed it (in Local Only mode the speed was put back to the game's value after the last frame, so this just re-reads it)
                 local want = as.orig[tr] * m
-                if math.abs(tr.Speed - want) > 1e-4 then tr:AdjustSpeed(want) end
-                as.wrote[tr] = want
+                if A.LocalOnly then
+                    -- Local Only: the fast speed lives only for this frame's animation step. The Heartbeat hook above puts the game's speed back
+                    -- before the network step, so other players keep seeing the game's own speed for your tracks.
+                    if math.abs(tr.Speed - want) > 1e-4 then tr:AdjustSpeed(want) end
+                    as.wrote[tr] = want
+                else
+                    -- Shared mode: the speed change is sent to the other players, so ignore wobble under 1.5% (a tiny re-send every frame is what makes it look choppy for them)
+                    if math.abs(tr.Speed - want) > math.max(1e-4, want * 0.015) then tr:AdjustSpeed(want) end
+                    as.wrote[tr] = tr.Speed            -- what is really on the track now, so the next frame does not mistake our own write for a change by the game
+                end
                 if tr.WeightCurrent > 0.05 then seen[kind] = m end
             else
                 local lastW = as.wrote[tr]            -- a track we changed earlier that no longer qualifies (ability ended or you stopped): back to normal
@@ -2217,7 +2249,7 @@ do
         as.active = true
         local parts = {}
         for _, k in ipairs({ "Walk", "Run", "Decode", "Ability" }) do if seen[k] then parts[#parts + 1] = string.format("%s x%.2f", k, seen[k]) end end
-        SP.animSt = { on = true, text = (#parts > 0 and ("Syncing: " .. table.concat(parts, ", ")) or "On, waiting for a walk, run or extraction animation") .. "  |  Base speeds from " .. base.info }
+        SP.animSt = { on = true, text = (#parts > 0 and ((A.LocalOnly and "Syncing (local only): " or "Syncing: ") .. table.concat(parts, ", ")) or "On, waiting for a walk, run or extraction animation") .. "  |  Base speeds from " .. base.info }
     end
 
     local function step()
@@ -2969,6 +3001,7 @@ do
         pcall(function() RunService:UnbindFromRenderStep(RS_NAME) end)
         pcall(function() if ar.holding then ar.holding = false; if toggleLike() then if clientSprinting(statsCache or LP) then fireAction("Pressed") end else fireAction("Released") end end end)
         pcall(stopRun); pcall(setIcon, false, false); pcall(barRestore); pcall(dropAction); pcall(animRestore)
+        pcall(function() if SP.animLocalConn then SP.animLocalConn:Disconnect(); SP.animLocalConn = nil end end)
     end
 
     -- called when the speed trust score drops. Only blames the script if you were boosted above normal speed.
@@ -6704,6 +6737,7 @@ UI.hints = {
     ["Step"] = "How big each nudge on the speed sliders is.",
     ["Sync Animation Speed With Stats"] = "Walk, run and extraction animations match your speed. Idle is left alone.",
     ["Ability Animations Follow Speed"] = "Ability animations match your speed while you move, or your decode speed while you extract.",
+    ["Local Only Animation Speed"] = "Only your screen gets the faster or slower animations. Other players keep seeing the game's normal animation speed, which avoids choppy extraction on their end. Off by default.",
     ["Fullbright"] = "See everything. Raises the ambient light, removes shadows and fog.",
     ["Everything Except Floors"] = "Noclip turns off collision for every fixed part in the game, except floors, Stairs and characters.",
     ["Adblocker"] = "Blocks Twisted Vee's popups so they never show up. Her slowness still applies.",
@@ -7881,11 +7915,13 @@ end
 function UI.buildAnimationsPage()
     local secs = {}
     secs[#secs + 1] = { title = "Animation Sync", controls = {
-        { t = "text", text = "Makes your animations match how fast you're actually moving, so you don't look like you're ice skating. Walk and run animations speed up or slow down depending on your speed compared to your toon's normal speed. Extraction and ability animations follow along too. While you extract, your speed is set to your normal walk speed instead of 0 (the run speed if you're on a treadmill), and your speed modifier and skill check bonuses pause until you stop, so everything stays in sync. Idle animations are never touched. It's visual only, and only you see it." },
+        { t = "text", text = "Makes your animations match how fast you're actually moving, so you don't look like you're ice skating. Walk and run animations speed up or slow down depending on your speed compared to your toon's normal speed. Extraction and ability animations follow along too. While you extract, your speed is set to your normal walk speed instead of 0 (the run speed if you're on a treadmill), and your speed modifier and skill check bonuses pause until you stop, so everything stays in sync. Idle animations are never touched. By default the changed speed is also sent to the other players, and that can look choppy to them, since the game also plays its own copy at the normal speed. If so, turn on Local Only Animation Speed below." },
         { t = "toggle", text = "Sync Animation Speed With Stats", get = function() return Speed.Anim.On end,
             set = function(v) Speed.Anim.On = v; if not v then SP.animRestore() end end },
         { t = "toggle", text = "Ability Animations Follow Speed", get = function() return Speed.Anim.Ability end,
             set = function(v) Speed.Anim.Ability = v end },
+        { t = "toggle", text = "Local Only Animation Speed", get = function() return Speed.Anim.LocalOnly end,
+            set = function(v) Speed.Anim.LocalOnly = v; SP.animRestore() end },
         { t = "livetext", get = function() return "info", SP.animSt.text end },
     } }
     return secs
