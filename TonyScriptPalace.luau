@@ -4,7 +4,7 @@
     Made for Dandy's World only, and for the Real executor.
 
     Tabs
-        Gameplay   ESP | Visualizers | Movement | Teleportation | World | Screen | Automation | Card Shop
+        Gameplay   ESP | Visualizers | Movement | Teleportation | World | Screen | Automation | Data Browser
         Fun        Customizer | Sound | Skill Checks | Pursuer | Chat | Camera | Animations | Character
         Configs
         Options    Appearance | Keybinds
@@ -5679,6 +5679,7 @@ end
 
 -- Aero keeps everything lowercase
 local function lowerize(o)
+    if o:FindFirstAncestor("KeepCase") then return end      -- the Data Browser's code box needs its capital letters (Kind is not kind)
     if o:IsA("TextLabel") or o:IsA("TextButton") then
         local busy = false
         local function f()
@@ -13985,33 +13986,42 @@ Binds.buildPage = buildBindsPage
 end
 
 --#endregion binds
---#region page-cardshop
+--#region page-databrowser
 ----------------------------------------------------------------------
--- CARD SHOP PAGE (Gameplay > Card Shop): buy Dioda's cards from the hub.
--- Every card is a ModuleScript in ReplicatedStorage.SharedData.CardData.Cards. The page reads them through the game's own CardData
--- module, so it shows the in-game name (Adrenaline shows as Turbo), the icon, description, rarity, type, usage, target and pool.
--- Prices, requirements, seasons and the limited (rotating) shop all come from the game's own modules, so this follows the same rules the
--- real shop does. Buying sends the same call the shop's Buy button does: RemoteFunction:InvokeServer("BuyCard", "<ModuleScriptName>").
+-- DATA BROWSER PAGE (Gameplay > Data Browser): a read-only viewer for the game's data modules, plus a color-coded raw view of each one.
+-- Nothing on this page buys or changes anything. It only reads the tables the game itself loads.
+--   Browse    pick a dataset, search and filter its entries
+--   Viewer    the entry's picture, name, description and main fields
+--   Raw Data  the entry's table written out like Luau source, with explanations (comments) you can turn off, and a Copy button
+-- Cards are the first dataset. More are added with one call, for example (Twisteds live in ReplicatedStorage.MonsterData, Trinkets in
+-- ReplicatedStorage.TrinketData; both are plain folders of ModuleScripts):
+--     UI.databrowser.register({ id = "Trinkets", title = "Trinkets", folder = function() return ReplicatedStorage:FindFirstChild("TrinketData") end })
+-- Optional fields of a dataset: nameOf, iconOf, rarityOf, descOf, subtitleOf, tagOf, rows, facets, search, keyOrder, comment, sourcePath (see Cards below).
+-- Honesty note on the comments: they are written from the cards' own descriptions, the game's Schema enums and its validation messages.
+-- Where the real logic runs on the server (so it can't be read from here), the comment says "Probably" instead of stating it as fact.
 -- No new top-level locals (the hub is close to Luau's local limit): everything lives inside one function that runs right away.
--- The only things it hands out are UI.cardshop (the page and the buy function) and builders.cardicon (the picture row).
 ----------------------------------------------------------------------
-UI.cardshop = (function()
-    local CS = { sel = nil, search = "", show = "Not Owned", rarity = "All", ctype = "All", effects = false, busyAt = -100 }
+UI.databrowser = (function()
+    local ST = { ds = "Cards", per = {}, comments = true }
     local MODS = {}
-    local API = {}
-    local SHOWS = { "Not Owned", "Can Buy Now", "Owned", "All Cards" }
-    local RARITIES = { "All", "Common", "Rare", "Legendary" }
-    local RCOL = { Common = C(185, 190, 200), Rare = C(70, 155, 255), Legendary = C(255, 185, 30) }
-    local FALLBACK_PRICE = { Common = 500, Rare = 1000, Legendary = 2500 }      -- only used if the game's own price function can't be read
+    local API = { datasets = {}, order = {} }
+
+    local RCOL = {
+        Common = C(95, 200, 115), Uncommon = C(60, 190, 200), Rare = C(70, 155, 255),
+        VeryRare = C(170, 110, 255), UltraRare = C(255, 100, 140), Legendary = C(255, 185, 30),
+    }
+    local RANK = { Common = 1, Uncommon = 2, Rare = 3, VeryRare = 4, UltraRare = 5, Legendary = 6 }
+    -- the code box is always dark (like a code editor), so one palette works on every skin
+    local PAL = { key = "9CDCFE", str = "CE9178", num = "B5CEA8", kw = "569CD6", punct = "D4D4D4", comment = "6A9955", plain = "D4D4D4" }
+    local NESTED_ORDER = { "Kind", "Stat", "Amount", "Multiplier" }
+    local RESERVED = { ["and"] = 1, ["break"] = 1, ["do"] = 1, ["else"] = 1, ["elseif"] = 1, ["end"] = 1, ["false"] = 1, ["for"] = 1, ["function"] = 1,
+        ["if"] = 1, ["in"] = 1, ["local"] = 1, ["nil"] = 1, ["not"] = 1, ["or"] = 1, ["repeat"] = 1, ["return"] = 1, ["then"] = 1, ["true"] = 1,
+        ["until"] = 1, ["while"] = 1 }
 
     -- finding the game's modules (looked up when needed, and only kept once they load) ---------------------------------------------------
     local PATHS = {
-        cards   = { ReplicatedStorage, "SharedData.CardData" },
-        shop    = { ReplicatedStorage, "SharedData.Shops.Cards" },
-        avail   = { ReplicatedStorage, "Modules.CardShopAvailability" },
-        holiday = { ReplicatedStorage, "SharedData.HolidayEventConfig" },
-        data    = { ReplicatedStorage, "Modules.MyDataController" },
-        req     = { LP, "PlayerGui.MainGui.Modules.RequirementModule" },
+        cards = { ReplicatedStorage, "SharedData.CardData" },
+        req   = { LP, "PlayerGui.MainGui.Modules.RequirementModule" },
     }
     local function dig(root, path)
         local o = root
@@ -14028,161 +14038,524 @@ UI.cardshop = (function()
         end
         return MODS[key]
     end
-    local function dataAt(path)           -- your own save data, the same place the game's shop reads it from
-        local d = mod("data")
-        if not d or not d.getDataFromPath then return nil end
-        local ok, v = pcall(d.getDataFromPath, d, path)
-        if ok then return v end
-        return nil
-    end
 
-    -- small helpers ------------------------------------------------------------------------------------------------------------------------
-    local function comma(n)
-        local s = tostring(math.floor(tonumber(n) or 0))
-        while true do
-            local r
-            s, r = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
-            if r == 0 then break end
-        end
-        return s
-    end
     local function pretty(t) return (tostring(t or "?"):gsub("(%l)(%u)", "%1 %2")) end     -- TwistedBehavior -> Twisted Behavior
-    local function currency() local sh = mod("shop"); return (sh and sh.CurrencyKey) or "Ambrosia" end
-    local function ambrosia() return tonumber(dataAt(currency())) or 0 end
-    local function priceOf(card)
-        local sh = mod("shop")
-        if sh and sh.GetPrice then
-            local ok, p = pcall(sh.GetPrice, card)
-            if ok and tonumber(p) then return tonumber(p) end
-        end
-        return (sh and sh.PriceByRarity and sh.PriceByRarity[card.Rarity]) or FALLBACK_PRICE[card.Rarity] or 0
-    end
     local function rarityColor(r)
         local col = RCOL[r] or T.text
         if not (T.dark or T.kind == "xmb") then col = col:Lerp(BLACK, 0.38) end       -- the light skins need darker colors to read
         return col
     end
 
-    -- the cards ----------------------------------------------------------------------------------------------------------------------------
-    local function allCards()             -- every card the shop could sell. Dessa's in-run offers (Pool = DessaOffer) are not shop cards.
-        local cd = mod("cards")
-        local out = {}
-        if not cd or not cd.getAll then return out end
-        local ok, all = pcall(cd.getAll)
-        if not ok or type(all) ~= "table" then return out end
-        for _, c in ipairs(all) do
-            if c.Pool == "Player" then out[#out + 1] = c end
-        end
-        table.sort(out, function(a, b) return tostring(a.Name) < tostring(b.Name) end)
-        return out
+    -- EXPLANATIONS for the Cards dataset ---------------------------------------------------------------------------------------------------
+    local FIELD_DOC = {
+        Id = "Added by the game when it loads the card. It is the ModuleScript's name, and it is how the game refers to the card. The file itself doesn't contain this line.",
+        Name = "The name shown in-game. It can differ from Id (Adrenaline shows as Turbo).",
+        Description = "The in-game description in plain English. Effects below is how the game actually does it.",
+        DescriptionSolo = "Alternate wording used when playing solo (for example one Twisted instead of two).",
+        Icon = "The card's image. If the file's icon is a placeholder, the game swaps in an icon chosen from the card's effects when it loads.",
+        Rarity = "Common, Rare or Legendary. In Dioda's shop this decides the price.",
+        Type = "The category the card belongs to.",
+        Usage = "When the card applies and for how long.",
+        Target = "Who the card is aimed at: your Team (the Toons) or the Twisteds.",
+        Pool = "Which group of cards this belongs to.",
+        Tags = "Labels. Tradeoff marks a card with both an upside and a downside, Gamble marks one that rolls the dice.",
+        Requirements = [[What you need before you can buy it. Each entry is { kind, amount, extra }: { "Research", 100, "AstroMonster" } means 100% Research on Twisted Astro.]],
+        Seasonal = "Only sold during this event season.",
+        RotationOnly = "Only sold in the limited shop, while it is one of the 3 cards on display (the display rotates every 12 hours).",
+        Cadence = "How often a PerFloor or Temporary card repeats.",
+        Duration = "How many seconds the effect lasts (each floor, for Temporary cards).",
+        Floors = "How many floors the effect lasts.",
+        FireOnVote = "Probably: the effect is applied as soon as the vote picks this card, instead of waiting. (Inferred from the name. The real logic runs on the server.)",
+        NeedsVote = "Probably: the team has to vote to accept this offer. (Inferred from the name.)",
+        Reuse = "Probably: whether the card can be used again after it has been played. Only BubbleWrap sets it, to false. (Inferred.)",
+        Effects = "What the card actually does. Each entry's Kind says what type of effect it is. The Description above is the plain-English version.",
+        Offer = "Dessa's dialogue for this offer: what she says when you accept it and after the floor, plus the solo versions.",
+    }
+    local USAGE_DOC = {
+        Instant = "Applies right away when the card is played (the game labels it Right Away).",
+        Permanent = "Stays active for the rest of the match (the game labels it Rest of Match).",
+        PerFloor = "Acts on floors: for a set number of floors (Floors) or on a schedule (Cadence).",
+        Temporary = "Active for a limited time (Duration, in seconds) each floor.",
+        OnDoorOpen = "Probably: triggers when the door opens. (Inferred from the name.)",
+    }
+    local POOL_DOC = {
+        Player = "A normal card: the kind Dioda's shop sells.",
+        DessaOffer = "One of Dessa's in-run offers, not a shop card.",
+        Dandy = "Probably a card used by Dandy rather than the players. (Inferred from the name.)",
+    }
+    local CADENCE_DOC = {
+        Mode = {
+            Every = "Every floor.", EveryN = "Every N floors, where N is the next line.",
+            Even = "On even-numbered floors.", Odd = "Probably on odd-numbered floors. (Inferred.)", Once = "Probably just once. (Inferred.)",
+        },
+        N = "How many floors between repeats (BigPileOfItems: every 5 floors).",
+    }
+    local OFFER_DOC = {
+        accepted = "What Dessa says when you accept the offer.",
+        result = "What Dessa says after the floor, summing up what happened.",
+        solo = "The wording used when you are playing solo.",
+    }
+    local KIND_DOC = {
+        AbilityCooldown = "Scales active Ability cooldowns for all Toons. A Multiplier of 0.95 means 5% shorter.",
+        ApplyDebuff = "Applies a named debuff, at the given Strength.",
+        AwardOnClear = "A reward you get for clearing the floor. Award lists the effects you keep (GlassCannon keeps its buff for the rest of the run).",
+        BlackoutTwistedStat = "Changes a Twisted stat during Blackouts only (RollingFog: Twisteds see 40% less far in a Blackout).",
+        BonusHearts = "Gives every Toon extra Hearts (BubbleWrap gives 1 temporary Heart).",
+        ConditionalBoon = "Stat boosts that only apply while a condition (Predicate) is true.",
+        Cursed = "A gamble. When Trigger happens the dice are rolled: you get the Boon with chance BoonOdds, otherwise the Bane.",
+        DamageShield = "Absorbs hits that would down a Toon instead.",
+        EscalationLadder = "Something that grows in steps. Trigger says when it steps and Payload says what grows.",
+        FlockingOverride = "Turns the Twisteds' chasing in formation (flocking) on or off.",
+        ForceBreakRoom = "Sends the team to a Break Room before the next floor.",
+        ForceEvent = "Forces a floor event to happen on the next floor.",
+        GrantCurrency = "Gives every Toon some currency.",
+        GrantImmunity = "Makes Toons immune to something.",
+        GrantItem = "Fills every Toon's inventory with random Items of at least MinTier.",
+        Heal = "Heals injured Toons.",
+        HealOverTime = "Heals Hearts again and again, once every Interval seconds.",
+        IchorMultiplier = "Multiplies how much Ichor Toons extract.",
+        ItemCharges = "Multi-use Items get extra charges.",
+        ItemDuration = "Scales how long timed Item effects last (0.5 means half as long).",
+        ItemFreshBonus = "Items used soon after you pick them up are stronger.",
+        ItemPotency = "Scales how strong timed Item effects are (1.5 means 50% stronger).",
+        LabsLever = "Sets a named game setting (Attribute) to Value, such as how dark a Blackout gets.",
+        MarkOnContact = "Highlights Twisteds that touch something (Volume) for a number of seconds.",
+        MaxHearts = "Changes every Toon's maximum Hearts.",
+        MaxStamina = "Raises max Stamina, up to Cap.",
+        OneHitDown = "A single hit downs any Toon this floor.",
+        PanicShield = "Twisteds can't hurt Toons during the last Seconds of Panic Mode.",
+        PanicSpeed = "Twisteds gain less speed in Panic Mode.",
+        PanicTime = "Adds Seconds to the elevator Panic timer.",
+        PathfindingDegrade = "Twisteds react more slowly to sudden changes of direction.",
+        PlayBallotCards = "Puts every card into play for the floor (OfferFullHand: every card will be in play).",
+        PreventEvent = "Blocks the next few times a given Event would happen.",
+        PuddleItem = "Stepping in an Ichor puddle gives an Item of at least MinTier.",
+        ReviveHeartOnClear = "Adds an Ambrosia Heart to the Reanimator when the floor is cleared.",
+        RosterOverride = "Changes how many Twisteds spawn. CountSolo is used when you play solo.",
+        ShopModifier = "Changes which Items show up, on floors and on Dessa's counter.",
+        StaminaRefill = "Refills Stamina for all Toons.",
+        StatAdditive = "Adds Amount to a Toon stat.",
+        StatMultiplier = "Multiplies a Toon stat.",
+        Streak = "A bonus that builds up while you keep going. Trigger is what counts, PerStack is the bonus each stack gives.",
+        TierWard = "Makes Twisteds of one rarity Tier spawn more often (above 1) or less often (below 1).",
+        TwistedStat = "Multiplies a Twisted stat (how far they see, how fast they patrol and so on).",
+        TwistedState = "Changes a Twisted behavior State (like Bored). Stage is how strong the change is.",
+        TwistedWard = "Makes one specific Twisted (Monster) spawn more or less often.",
+    }
+    local STAT_DOC = {
+        BoundarySize = "How big Skill Checks are.",
+        DecodeSpeedModifier = "How fast Toons extract.",
+        HearingRadius = "How far Twisteds can hear.",
+        LineOfSight = "How far Twisteds see, and how wide their field of vision is.",
+        PatrolSpeed = "How fast Twisteds patrol.",
+        RunSpeed = "How fast Twisteds run while chasing.",
+        RunSpeedModifier = "How fast Toons sprint.",
+        SkillCheckChance = "How often Skill Checks show up.",
+        SkillCheckValue = "How much progress a Skill Check is worth.",
+        SpeedModifier = "How fast Toons walk.",
+        StaminaModifier = "How much max Stamina Toons have.",
+        StaminaRegenModifier = "How fast Stamina comes back.",
+        StealthModifier = "How easily Twisteds notice Toons. Lower means harder to notice.",
+        VisionRadius = "How far Twisteds can see.",
+        WaitTime = "How long Twisteds pause at each waypoint.",
+    }
+    -- explanations for single values (key=value), checked first
+    local VALUE_DOC = {
+        ["Currency=SurvivalPoints"] = "SurvivalPoints is the Tapes you see in-game.",
+        ["Immunity=IchorPuddleImmune"] = "Ichor puddles can't hurt the Toon.",
+        ["Immunity=InfiniteStamina"] = "Stamina never runs out.",
+        ["Predicate=HeartsAtMost"] = "True while a Toon has this many Hearts or fewer (Threshold).",
+        ["Predicate=LastAlive"] = "True for the last Toon remaining.",
+        ["Attribute=BlackoutLightShare"] = "How much light is left in a Blackout (0.5 means only halfway dark).",
+        ["Attribute=BlackoutToonLightRange"] = "How far each Toon's light reaches in a Blackout (1.5 means 50% farther).",
+        ["Event=Blackout"] = "The lights go out for the floor.",
+        ["Payload=MonsterScale"] = "How big the Twisteds are.",
+        ["Payload=Puddle"] = "Ichor puddles on the floor.",
+        ["Payload=Brightness"] = "How bright the floor is.",
+        ["Trigger=GreatSkillCheck"] = "Each Great Skill Check.",
+        ["Trigger=OnFloorTime"] = "As floor time passes.",
+        ["Trigger=OnMachineComplete"] = "Each time a machine is finished.",
+        ["Trigger=OnFloorStart"] = "At the start of each floor.",
+        ["Reset=OnFail"] = "Anything less than a Great Skill Check breaks the streak.",
+    }
+    -- explanations for effect fields. "Kind.Field" is checked before plain "Field".
+    local KEY_DOC = {
+        ["BonusHearts.Amount"] = "How many Hearts each Toon gets.",
+        ["MaxHearts.Amount"] = "Hearts added to the maximum. A negative number takes them away.",
+        ["MaxStamina.Amount"] = "Max Stamina added each time it applies.",
+        ["ItemCharges.Amount"] = "Extra charges on multi-use Items.",
+        ["GrantCurrency.Amount"] = "How much each Toon receives.",
+        ["Heal.Hearts"] = "Hearts restored.", ["HealOverTime.Hearts"] = "Hearts restored each time.",
+        ["HealOverTime.Interval"] = "Seconds between heals.",
+        ["EscalationLadder.Interval"] = "Seconds between steps.",
+        ["PanicTime.Seconds"] = "Seconds added to the timer.", ["PanicShield.Seconds"] = "How many seconds the shield lasts.",
+        ["MarkOnContact.Duration"] = "How long the highlight lasts, in seconds.",
+        ["ItemFreshBonus.Window"] = "How many seconds after pickup the bonus counts (0 to 60).",
+        ["PreventEvent.Count"] = "How many times it blocks the Event.",
+        ["RosterOverride.Count"] = "How many Twisteds are added (2 means two more).",
+        ["RosterOverride.CountSolo"] = "The same, when you play solo.",
+        ["DamageShield.Charges"] = "How many hits it can absorb.",
+        ["DamageShield.Heal"] = "Probably the Hearts restored when it triggers. (Inferred.)",
+        ["MaxStamina.Cap"] = "The highest max Stamina it can reach.",
+        ["EscalationLadder.Cap"] = "Probably the most steps it takes per floor. (Inferred.)",
+        ["EscalationLadder.Initial"] = "Where it starts.",
+        ["EscalationLadder.Step"] = "Multiplied in at every step (a Step of 1 would change nothing).",
+        ["EscalationLadder.Limit"] = "The biggest value it can reach.",
+        ["EscalationLadder.Exclude"] = "Twisteds this does not apply to.",
+        ["EscalationLadder.Payload"] = "What grows: Puddle, Brightness or MonsterScale.",
+        ["Cursed.Boon"] = "The stat changes if the roll goes well.", ["Cursed.Bane"] = "The stat changes if the roll goes badly.",
+        ["Cursed.BoonOdds"] = "The chance of the Boon (0.6 means 60%).",
+        ["Cursed.Scope"] = "Who the roll applies to: PerToon, PerTeam or PerTrigger.",
+        ["Cursed.Reveal"] = "Probably when the result is shown to players. (Inferred.)",
+        ["ConditionalBoon.Boons"] = "The stat boosts that apply while the condition is true.",
+        ["ConditionalBoon.Predicate"] = "The condition that has to be true.",
+        ["ConditionalBoon.Threshold"] = "The number the condition compares against (HeartsAtMost 1 means at 1 Heart or fewer).",
+        ["ConditionalBoon.Grace"] = "Probably extra time the boost lingers once the condition stops. (Inferred.)",
+        ["Streak.MaxStacks"] = "The most stacks it can build (3 means up to 3 in a row).",
+        ["Streak.PerStack"] = "The bonus each stack gives.",
+        ["Streak.Reset"] = "What breaks the streak: OnFail, OnHit, OnFloor or Never.",
+        ["TierWard.Tier"] = "Which Twisted rarity this affects.",
+        ["TierWard.Multiplier"] = "Above 1 means more of them spawn, below 1 means fewer.",
+        ["TwistedWard.Monster"] = "The Twisted's module name in ReplicatedStorage.MonsterData.",
+        ["TwistedWard.Multiplier"] = "Below 1 means this Twisted spawns less often.",
+        ["PuddleItem.MaxPerFloor"] = "The most Items per floor.",
+        ["GrantItem.MinTier"] = "The lowest Item tier it can give.", ["PuddleItem.MinTier"] = "The lowest Item tier it can give.",
+        ["FlockingOverride.Enabled"] = "false means the Twisteds don't chase in formation.",
+        ["StaminaRefill.Full"] = "true means it refills Stamina completely.",
+        ["MaxHearts.FillOnGrant"] = "Probably whether the new Hearts start out filled. (Inferred.)",
+        ["MarkOnContact.Subject"] = "What gets highlighted.", ["MarkOnContact.Volume"] = "What it has to touch.", ["MarkOnContact.Color"] = "The highlight's color.",
+        ["MarkOnContact.Refresh"] = "Probably whether touching it again restarts the timer. (Inferred.)",
+        ["ShopModifier.RarityBoost"] = "Multiplies how likely each rarity is to show up.",
+        ["ShopModifier.Discount"] = "Probably a price reduction. (Inferred.)",
+        ["ShopModifier.RarityScope"] = "Probably where it applies. (Inferred.)",
+        ["PanicSpeed.Reduction"] = "How much speed they lose (0.15 means 15%).",
+        ["TwistedState.State"] = "Which Twisted behavior state is changed.", ["TwistedState.Stage"] = "How strong the change is, from 1 to 5.",
+        ["PathfindingDegrade.Stage"] = "How strong the effect is, from 1 to 5.",
+        ["ApplyDebuff.Debuff"] = "Which debuff.", ["ApplyDebuff.Strength"] = "How strong it is.",
+        ["AwardOnClear.Award"] = "The effects you keep if you clear the floor.",
+        ["AwardOnClear.AwardName"] = "The reward's name as shown to players.",
+        ["AwardOnClear.AwardDescription"] = "The text shown for the reward.", ["AwardOnClear.AwardId"] = "The reward's internal id.",
+        ["GrantImmunity.Immunity"] = "What the Toon becomes immune to.",
+        ["GrantCurrency.Currency"] = "Which currency.",
+        ["ForceEvent.Event"] = "Which event is forced on the next floor.", ["PreventEvent.Event"] = "Which event is blocked.",
+        ["LabsLever.Attribute"] = "The name of the setting.", ["LabsLever.Value"] = "What the setting is changed to.",
+        Trigger = "What sets it off.", Seconds = "A number of seconds.", Interval = "Seconds between each time.", Count = "A number of times.",
+        Duration = "A number of seconds.", Hearts = "A number of Hearts.",
+    }
+    local function effectKeyDoc(info)
+        local k, v, p = info.key, info.value, info.parent
+        if k == "Kind" then return KIND_DOC[v] end
+        if k == "Stat" then return STAT_DOC[v] end
+        local vd = VALUE_DOC[tostring(k) .. "=" .. tostring(v)]
+        if vd then return vd end
+        local kd = info.kind and KEY_DOC[info.kind .. "." .. tostring(k)]
+        if kd then return kd end
+        if k == "Amount" and type(p) == "table" and p.Stat ~= nil then return "Added to the stat. 0.25 means +25%." end
+        if k == "Multiplier" and type(p) == "table" and p.Stat ~= nil then return "Multiplies the stat. 1.25 means 25% more, 0.6 means 40% less." end
+        if k == "Multiplier" then return "Multiplies the value. 1.2 means 20% more, 0.5 means half." end
+        return KEY_DOC[k]
     end
-    local function cardById(id)
-        local cd = mod("cards")
-        if not (cd and cd.get and id) then return nil end
-        local ok, c = pcall(cd.get, id)
-        if ok and type(c) == "table" then return c end
+    local function cardComment(info)
+        local k, v = info.key, info.value
+        if info.depth == 1 then
+            if k == "Usage" then return USAGE_DOC[v] or FIELD_DOC.Usage end
+            if k == "Pool" then return POOL_DOC[v] or FIELD_DOC.Pool end
+            return FIELD_DOC[k]
+        end
+        if info.top == "Effects" then return effectKeyDoc(info) end
+        if info.top == "Cadence" then
+            if k == "Mode" then return CADENCE_DOC.Mode[v] end
+            return CADENCE_DOC[k]
+        end
+        if info.top == "Offer" then return OFFER_DOC[k] end
         return nil
     end
-    local function ownedSet()
-        local s = {}
-        for _, id in ipairs(dataAt("CardsOwned") or {}) do s[id] = true end
-        return s
+
+    -- turning a table into Luau-looking source (as colored segments) ---------------------------------------------------------------------
+    local function esc(s)
+        return (s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;"):gsub("'", "&apos;"))
     end
-    local function onDisplay(id)          -- the three cards in the limited shop right now
-        local f = ReplicatedStorage:FindFirstChild("CardsOnDisplay")
-        if not f then return false end
-        for i = 1, 3 do
-            if f:GetAttribute("Card" .. i) == id then return true end
+    local function quote(s)
+        s = s:gsub("\\", "\\\\"):gsub('"', '\\"'):gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t")
+        return '"' .. s .. '"'
+    end
+    local function scalar(v)
+        local t = type(v)
+        if t == "string" then return "str", quote(v) end
+        if t == "number" then
+            if v ~= v then return "num", "0/0" end
+            if v == math.huge then return "num", "math.huge" end
+            if v == -math.huge then return "num", "-math.huge" end
+            if v == math.floor(v) and math.abs(v) < 1e15 then return "num", string.format("%d", v) end
+            return "num", string.format("%.14g", v)
         end
-        return false
+        if t == "boolean" then return "kw", tostring(v) end
+        if t == "nil" then return "kw", "nil" end
+        if t == "function" then return "plain", "<function>" end
+        return "plain", "<" .. typeof(v) .. ": " .. tostring(v) .. ">"                 -- Instances, Vector3, Color3 and so on
     end
-    local function unmetRequirements(card)   -- e.g. "100% Research on Twisted Sprout (60/100)"
-        local out, unknown = {}, false
-        local cd, rq = mod("cards"), mod("req")
-        local okL, list = false, nil
-        if cd and cd.Schema and cd.Schema.getRequirements then okL, list = pcall(cd.Schema.getRequirements, card) end
-        if not okL or type(list) ~= "table" then return out, cd == nil end
-        for _, r in ipairs(list) do
-            local checked = false
-            if rq and rq.CheckRequirement then
-                local ok, res = pcall(rq.CheckRequirement, r[1], r[2], r[3])
-                if ok and type(res) == "table" then
-                    checked = true
-                    if not res[1] then
-                        local okT, txt = pcall(rq.TranslateRequirement, r[1], r[2], r[3])
-                        out[#out + 1] = string.format("%s (%s/%s)", okT and tostring(txt) or tostring(r[1]), tostring(res[2]), tostring(res[3]))
+    local function isArray(t)
+        local n = #t
+        if n == 0 then return false end
+        local c = 0
+        for _ in pairs(t) do c = c + 1 end
+        return c == n
+    end
+    local function keySegs(k)
+        if type(k) == "string" and k:match("^[%a_][%w_]*$") and not RESERVED[k] then return { { "key", k } } end
+        local kind, text = scalar(k)
+        return { { "punct", "[" }, { kind, text }, { "punct", "]" } }
+    end
+
+    function API.serialize(e, ds, withComments)
+        local lines, cur, seen, shown = {}, {}, {}, {}
+        local function put(kind, text) cur[#cur + 1] = { kind, text } end
+        local function endLine() lines[#lines + 1] = cur; cur = {} end
+        local function ind(d) return string.rep("    ", d) end
+        local function commentOf(info)                    -- each distinct explanation is shown once per entry, not again for every repeat
+            if not (withComments and ds.comment) then return nil end
+            local ok, t = pcall(ds.comment, info)
+            if not ok or not t or shown[t] then return nil end
+            shown[t] = true
+            return t
+        end
+        local function comment(depth, text)               -- long explanations are wrapped onto several -- lines
+            local width = math.max(30, 70 - depth * 4)
+            local line = ""
+            local function flush() if #line > 0 then put("ws", ind(depth)); put("comment", "-- " .. line); endLine() end end
+            for word in tostring(text):gmatch("%S+") do
+                if #line > 0 and #line + 1 + #word > width then flush(); line = word
+                else line = (#line > 0) and (line .. " " .. word) or word end
+            end
+            flush()
+        end
+        local function keysOf(t, depth)
+            local keys, rank = {}, {}
+            for k in pairs(t) do keys[#keys + 1] = k end
+            for i, k in ipairs((depth == 0 and ds.keyOrder) or NESTED_ORDER) do rank[k] = i end
+            table.sort(keys, function(a, b)
+                local ra, rb = rank[a] or 1e9, rank[b] or 1e9
+                if ra ~= rb then return ra < rb end
+                return tostring(a) < tostring(b)
+            end)
+            return keys
+        end
+        local function inlineSegs(v, d, visiting, limit)  -- a whole table on one line, or nil if it is too big (d is the table's depth in the whole value)
+            if type(v) ~= "table" then local k, s = scalar(v); return { { k, s } }, #s end
+            if visiting[v] or d > limit then return nil end
+            if next(v) == nil then return { { "punct", "{}" } }, 2 end
+            visiting[v] = true
+            local arr = isArray(v)
+            local segs, len = { { "punct", "{ " } }, 2
+            local function add(kind, text) segs[#segs + 1] = { kind, text }; len = len + #text end
+            local keys = {}
+            if arr then for i = 1, #v do keys[i] = i end else keys = keysOf(v, d) end
+            for i, k in ipairs(keys) do
+                if i > 1 then add("punct", ", ") end
+                if not arr then
+                    for _, s in ipairs(keySegs(k)) do add(s[1], s[2]) end
+                    add("punct", " = ")
+                end
+                local s2 = inlineSegs(v[k], d + 1, visiting, limit)
+                if not s2 then visiting[v] = nil; return nil end
+                for _, s in ipairs(s2) do add(s[1], s[2]) end
+                if len > 140 then visiting[v] = nil; return nil end
+            end
+            add("punct", " }")
+            visiting[v] = nil
+            return segs, len
+        end
+        local function allScalar(t) for _, x in pairs(t) do if type(x) == "table" then return false end end return true end
+
+        local block
+        local function emitValue(val, depth, kind, top)
+            if type(val) == "table" then block(val, depth, kind, top)
+            else local k, s = scalar(val); put(k, s) end
+        end
+        block = function(v, depth, kind, top)
+            if seen[v] or depth > 7 then put("plain", "{...}"); return end
+            if next(v) == nil then put("punct", "{}"); return end
+            local arr = isArray(v)
+            if (not withComments) or (arr and allScalar(v)) then       -- with comments on, only plain lists stay on one line
+                local segs, len = inlineSegs(v, depth, {}, depth + 3)
+                if segs and len <= 100 - depth * 4 then
+                    for _, s in ipairs(segs) do put(s[1], s[2]) end
+                    return
+                end
+            end
+            put("punct", "{"); endLine()
+            seen[v] = true
+            local ekind = (type(v.Kind) == "string") and v.Kind or kind
+            if arr then
+                for i = 1, #v do
+                    put("ws", ind(depth + 1))
+                    emitValue(v[i], depth + 1, ekind, top)
+                    put("punct", ","); endLine()
+                end
+            else
+                for _, k in ipairs(keysOf(v, depth)) do
+                    local val = v[k]
+                    local etop = (depth == 0) and tostring(k) or top
+                    local txt = commentOf({ key = k, value = val, parent = v, depth = depth + 1, kind = ekind, top = etop })
+                    if txt then comment(depth + 1, txt) end
+                    put("ws", ind(depth + 1))
+                    for _, s in ipairs(keySegs(k)) do put(s[1], s[2]) end
+                    put("punct", " = ")
+                    emitValue(val, depth + 1, ekind, etop)
+                    put("punct", ","); endLine()
+                end
+            end
+            seen[v] = nil
+            put("ws", ind(depth)); put("punct", "}")
+        end
+
+        if withComments and ds.sourcePath then
+            local ok, p = pcall(ds.sourcePath, e)
+            if ok and p then comment(0, "Loaded from " .. tostring(p)) end
+        end
+        put("kw", "return"); put("ws", " ")
+        block(e.data, 0, nil, nil)
+        endLine()
+        return lines
+    end
+    local function toPlain(lines)
+        local out = {}
+        for i, segs in ipairs(lines) do
+            local t = {}
+            for _, s in ipairs(segs) do t[#t + 1] = s[2] end
+            out[i] = table.concat(t)
+        end
+        return table.concat(out, "\n")
+    end
+    local function toChunks(lines)                            -- rich text, split so no single label gets too long
+        local chunks, cur, n = {}, {}, 0
+        for _, segs in ipairs(lines) do
+            local t = {}
+            for _, s in ipairs(segs) do
+                if s[1] == "ws" then t[#t + 1] = s[2]
+                else t[#t + 1] = string.format('<font color="#%s">%s</font>', PAL[s[1]] or PAL.plain, esc(s[2])) end
+            end
+            cur[#cur + 1] = table.concat(t); n = n + 1
+            if n >= 40 then chunks[#chunks + 1] = table.concat(cur, "\n"); cur, n = {}, 0 end
+        end
+        if n > 0 then chunks[#chunks + 1] = table.concat(cur, "\n") end
+        return chunks
+    end
+
+    -- the datasets ---------------------------------------------------------------------------------------------------------------------------
+    function API.register(def)
+        if type(def) ~= "table" or not def.id then return end
+        if def.folder and not def.list then
+            def.list = function()                             -- a folder of ModuleScripts: one entry per module, named after the module
+                local out, f = {}, def.folder()
+                if not f then return out end
+                for _, m in ipairs(f:GetChildren()) do
+                    if m:IsA("ModuleScript") then
+                        local ok, d = pcall(require, m)
+                        if ok and type(d) == "table" then out[#out + 1] = { id = m.Name, data = d } end
                     end
                 end
-            end
-            if not checked then unknown = true end
-        end
-        return out, unknown
-    end
-
-    -- can this card be bought right now? -> kind ("owned" | "locked" | "money" | "ok"), text for the status line, canBuy
-    local function status(card, owned)
-        owned = owned or ownedSet()
-        if dataAt("CardsOwned") == nil then return "locked", "Your save data hasn't loaded yet. Give it a moment and press Refresh.", false end
-        if owned[card.Id] then return "owned", "You already own this card.", false end
-        local why, locked = {}, false
-        local unmet, unknown = unmetRequirements(card)
-        for _, t in ipairs(unmet) do why[#why + 1] = t; locked = true end
-        local av, hol = mod("avail"), mod("holiday")
-        if av then
-            local okR, rotating = pcall(av.isRotatingOnly, card)
-            if okR and rotating and not onDisplay(card.Id) then
-                why[#why + 1] = "Only sold in the limited shop, and it isn't on display right now"; locked = true
-            end
-            if hol then
-                local okS, inSeason = pcall(av.isInSeason, card, hol.IsSeasonActive)
-                if okS and inSeason == false then
-                    why[#why + 1] = "Out of season (" .. tostring(card.Seasonal or "event") .. ")"; locked = true
-                end
+                return out
             end
         end
-        local price, have = priceOf(card), ambrosia()
-        if have < price then
-            why[#why + 1] = string.format("Needs %s more %s (you have %s, it costs %s)", comma(price - have), currency(), comma(have), comma(price))
+        if not API.datasets[def.id] then API.order[#API.order + 1] = def.id end
+        API.datasets[def.id] = def
+    end
+
+    local function usageText(d)
+        local u = tostring(d.Usage)
+        local cd = mod("cards")
+        if cd and cd.Schema and cd.Schema.usageLabel then
+            local ok, lbl = pcall(cd.Schema.usageLabel, d)
+            if ok and lbl and tostring(lbl) ~= u then return tostring(lbl) .. " (" .. u .. ")" end
         end
-        if #why > 0 then return locked and "locked" or "money", "Can't buy this yet:\n- " .. table.concat(why, "\n- "), false end
-        local left = string.format("Ready to buy for %s %s. You'd have %s left.", comma(price), currency(), comma(have - price))
-        if unknown then left = left .. " (The requirements couldn't be double-checked, so the server will decide.)" end
-        return "ok", left, true
+        return u
     end
-
-    -- buying -------------------------------------------------------------------------------------------------------------------------------
-    -- overridable so it can be tested without ever touching the real remote
-    API.remote = function()
-        local net = ReplicatedStorage:FindFirstChild("SharedUtils")
-        net = net and net:FindFirstChild("Network")
-        local rf = net and net:FindFirstChild("RemoteFunction")
-        if rf and rf:IsA("RemoteFunction") then return rf end
-        return nil
-    end
-
-    function API.buy(card)
-        if os.clock() - CS.busyAt < 8 then toast("The last purchase is still going through, hold on a moment.", "info"); return end
-        local _, text, can = status(card)
-        if not can then toast(card.Name .. ": " .. (text:gsub("\n%- ", " | "):gsub("\n", " ")), "err"); return end
-        local rf = API.remote()
-        if not rf then toast("Couldn't find the shop remote (ReplicatedStorage.SharedUtils.Network.RemoteFunction).", "err"); return end
-        CS.busyAt = os.clock()
-        task.spawn(function()
-            local ok, a, b = pcall(function() return rf:InvokeServer("BuyCard", card.Id) end)
-            CS.busyAt = -100
-            if not alive then return end
-            if ok and a == true then
-                toast((type(b) == "string" and b ~= "") and b or ("Bought " .. card.Name .. "."), "ok")
-            else
-                local msg = ok and ((type(b) == "string" and b) or (type(a) == "string" and a)) or tostring(a)
-                toast("Couldn't buy " .. card.Name .. ": " .. tostring(msg or "the server refused it."), "err")
+    local function requirementText(d)
+        if type(d.Requirements) ~= "table" or #d.Requirements == 0 then return nil end
+        local rq, out = mod("req"), {}
+        for _, r in ipairs(d.Requirements) do
+            local t
+            if rq and rq.TranslateRequirement then
+                local ok, s = pcall(rq.TranslateRequirement, r[1], r[2], r[3])
+                if ok and s then t = tostring(s) end
             end
-            task.delay(0.6, function() if alive and UI.current == "cardshop" then refreshPage() end end)
-        end)
+            out[#out + 1] = t or string.format("%s %s %s", tostring(r[1]), tostring(r[2]), tostring(r[3] or ""))
+        end
+        return table.concat(out, ", ")
     end
 
-    -- the card picture row (icon with a rarity-colored frame, name and one-line subtitle) ----------------------------------------------------
-    builders.cardicon = function(parent, c, order)
+    API.register({
+        id = "Cards", title = "Cards",
+        list = function()                                     -- every card the game loaded (getAll's own list is never changed, we copy it)
+            local out, cd = {}, mod("cards")
+            if not (cd and cd.getAll) then return out end
+            local ok, all = pcall(cd.getAll)
+            if not ok or type(all) ~= "table" then return out end
+            for _, c in ipairs(all) do out[#out + 1] = { id = c.Id, data = c } end
+            return out
+        end,
+        facets = { "Rarity", "Type", "Pool" },
+        search = { "Name", "Id", "Description" },
+        subtitleOf = function(e) return tostring(e.data.Rarity) .. "  -  " .. pretty(e.data.Type) end,
+        tagOf = function(e) if e.data.Pool ~= "Player" then return pretty(e.data.Pool) end end,
+        sourcePath = function(e) return "ReplicatedStorage.SharedData.CardData.Cards." .. tostring(e.id) end,
+        keyOrder = { "Id", "Name", "Description", "DescriptionSolo", "Icon", "Rarity", "Type", "Usage", "Target", "Pool", "Tags", "Requirements",
+            "Seasonal", "RotationOnly", "Cadence", "Duration", "Floors", "FireOnVote", "NeedsVote", "Reuse", "Effects", "Offer" },
+        comment = cardComment,
+        rows = function(e)
+            local d, r = e.data, {}
+            r[#r + 1] = { "Rarity", tostring(d.Rarity) }
+            r[#r + 1] = { "Type", pretty(d.Type) }
+            r[#r + 1] = { "Usage", usageText(d) }
+            r[#r + 1] = { "Target", tostring(d.Target) }
+            r[#r + 1] = { "Pool", tostring(d.Pool) }
+            if type(d.Tags) == "table" and #d.Tags > 0 then r[#r + 1] = { "Tags", table.concat(d.Tags, ", ") } end
+            local rt = requirementText(d)
+            if rt then r[#r + 1] = { "Requires", rt } end
+            if d.Seasonal then r[#r + 1] = { "Season", tostring(d.Seasonal) } end
+            if d.RotationOnly then r[#r + 1] = { "Limited Shop", "Rotation only" } end
+            r[#r + 1] = { "Internal Name", tostring(e.id) }
+            return r
+        end,
+    })
+
+    -- small readers with sensible defaults, so a new dataset only has to say what is different -----------------------------------------------
+    local function nameOf(ds, e) if ds.nameOf then return tostring(ds.nameOf(e)) end return tostring(e.data.Name or e.id) end
+    local function iconOf(ds, e) local i = ds.iconOf and ds.iconOf(e) or e.data.Icon; return type(i) == "string" and i or "" end
+    local function rarityOf(ds, e) if ds.rarityOf then return ds.rarityOf(e) end return e.data.Rarity end
+    local function descOf(ds, e) local d = ds.descOf and ds.descOf(e) or e.data.Description; return type(d) == "string" and d or nil end
+    local function subtitleOf(ds, e)
+        if ds.subtitleOf then return ds.subtitleOf(e) end
+        return rarityOf(ds, e) and tostring(rarityOf(ds, e)) or ""
+    end
+    local function rowsOf(ds, e)
+        if ds.rows then return ds.rows(e) end
+        local keys, r = {}, {}                                -- default: the simple top-level values
+        for k, v in pairs(e.data) do
+            if type(k) == "string" and k ~= "Name" and k ~= "Icon" and k ~= "Description" and type(v) ~= "table" and type(v) ~= "function" then keys[#keys + 1] = k end
+        end
+        table.sort(keys)
+        for i, k in ipairs(keys) do
+            if i > 12 then break end
+            r[#r + 1] = { pretty(k), tostring(e.data[k]) }
+        end
+        return r
+    end
+    local function per(id)
+        local p = ST.per[id]
+        if not p then p = { sel = nil, search = "", facet = {} }; ST.per[id] = p end
+        return p
+    end
+    local function copy(text, what)
+        local fn = setclipboard or toclipboard
+        if not fn then toast("This executor has no clipboard function, so there is nothing to copy with.", "err"); return end
+        local ok = pcall(fn, text)
+        toast(ok and ("Copied " .. what .. " (" .. #text .. " characters).") or "Couldn't copy to the clipboard.", ok and "ok" or "err")
+    end
+
+    -- the picture row and the code box ------------------------------------------------------------------------------------------------------
+    builders.dataicon = function(parent, c, order)
         local x = padX()
         local row = New("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 108), LayoutOrder = order }, parent)
         local img = New("ImageLabel", { BackgroundColor3 = (T.dark or T.kind == "xmb") and C(30, 30, 34) or C(232, 236, 244), BackgroundTransparency = 0.15,
@@ -14191,159 +14564,164 @@ UI.cardshop = (function()
         Label(row, c.name or "", UDim2.fromOffset(x + 108, 16), UDim2.new(1, -(x + 116), 0, 34), { font = T.F.bold, size = 26, color = c.color or T.text })
         Label(row, c.sub or "", UDim2.fromOffset(x + 108, 54), UDim2.new(1, -(x + 116), 0, 22), { size = 15, color = T.dim })
     end
-
-    -- the page -----------------------------------------------------------------------------------------------------------------------------
-    local function effectLines(card)      -- the card's raw Effects list, one line per effect
-        local out = {}
-        for i, e in ipairs(card.Effects or {}) do
-            local keys = {}
-            for k in pairs(e) do if k ~= "Kind" then keys[#keys + 1] = k end end
-            table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
-            local parts = {}
-            for _, k in ipairs(keys) do
-                local v = e[k]
-                if type(v) == "table" then
-                    local ok, s = pcall(function() return HttpService:JSONEncode(v) end)
-                    v = ok and s or tostring(v)
-                end
-                parts[#parts + 1] = tostring(k) .. " = " .. tostring(v)
-            end
-            out[#out + 1] = string.format("%d. %s%s", i, tostring(e.Kind), #parts > 0 and (": " .. table.concat(parts, ", ")) or "")
+    -- The box is named KeepCase: the Aero skin lowercases every label, and code can't survive that (Kind is not kind).
+    builders.codeview = function(parent, c, order)
+        local x = padX()
+        local outer = New("Frame", { Name = "KeepCase", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, parent)
+        New("UIPadding", { PaddingLeft = UDim.new(0, x), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 6) }, outer)
+        local box = New("Frame", { BackgroundColor3 = C(30, 30, 30), BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, outer)
+        corner(box, 8); stroke(box, C(75, 75, 80), 1, 0)
+        New("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, box)
+        New("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, box)
+        for i, chunk in ipairs(c.chunks) do
+            New("TextLabel", { BackgroundTransparency = 1, RichText = true, Text = chunk, Font = Enum.Font.Code, TextSize = 14, TextColor3 = C(212, 212, 212),
+                TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, AutomaticSize = Enum.AutomaticSize.Y,
+                Size = UDim2.new(1, 0, 0, 0), LayoutOrder = i }, box)
         end
-        return out
     end
 
-    local function selectedSection(owned)
-        local card = cardById(CS.sel)
-        if not card then
-            return { title = "Selected Card", controls = {
-                { t = "text", text = "Pick a card from the Browse list to see its picture, what it does and whether you can buy it." },
-            } }
-        end
-        local cd = mod("cards")
-        local usage = tostring(card.Usage)
-        if cd and cd.Schema and cd.Schema.usageLabel then
-            local ok, lbl = pcall(cd.Schema.usageLabel, card)
-            if ok and lbl and tostring(lbl) ~= usage then usage = tostring(lbl) .. " (" .. usage .. ")" end
-        end
-        local price = priceOf(card)
-        local isOwned = owned[card.Id] == true
+    -- the page -----------------------------------------------------------------------------------------------------------------------------
+    local function emptySection(title)
+        return { title = title, controls = { { t = "text", text = "Pick an entry in Browse first, then it will show up here." } } }
+    end
+
+    local function viewerSection(ds, e)
+        if not e then return emptySection("Viewer") end
         local controls = {
-            { t = "cardicon", icon = card.Icon, name = tostring(card.Name), color = rarityColor(card.Rarity), sub = tostring(card.Rarity) .. "  -  " .. pretty(card.Type) },
-            { t = "text", text = tostring(card.Description or "") },
-            { t = "readout", text = "Rarity", get = function() return tostring(card.Rarity) end },
-            { t = "readout", text = "Type", get = function() return pretty(card.Type) end },
-            { t = "readout", text = "Usage", get = function() return usage end },
-            { t = "readout", text = "Target", get = function() return tostring(card.Target) end },
-            { t = "readout", text = "Pool", get = function() return tostring(card.Pool) end },
+            { t = "dataicon", icon = iconOf(ds, e), name = nameOf(ds, e), color = rarityColor(rarityOf(ds, e)), sub = subtitleOf(ds, e) },
         }
-        if type(card.Tags) == "table" and #card.Tags > 0 then
-            controls[#controls + 1] = { t = "readout", text = "Tags", get = function() return table.concat(card.Tags, ", ") end }
+        local desc = descOf(ds, e)
+        if desc then controls[#controls + 1] = { t = "text", text = desc } end
+        for _, row in ipairs(rowsOf(ds, e)) do
+            local label, value = row[1], tostring(row[2])
+            controls[#controls + 1] = { t = "readout", text = label, get = function() return value end }
         end
-        controls[#controls + 1] = { t = "readout", text = "Price", get = function() return comma(price) .. " " .. currency() end }
-        controls[#controls + 1] = { t = "readout", text = "Internal Name", get = function() return tostring(card.Id) end }
-        controls[#controls + 1] = { t = "livetext", get = function()
-            local kind, text = status(card)
-            return (kind == "locked" and "bad") or (kind == "money" and "warn") or "safe", text
-        end }
         controls[#controls + 1] = { t = "buttons", items = {
-            { label = isOwned and "Owned" or ("Buy For " .. comma(price)), style = "green", confirm = not isOwned, fn = function() API.buy(card) end },
-            { label = "Refresh", fn = function() refreshPage() end },
+            { label = "View Raw Data", style = "blue", fn = function() UI.sel.databrowser = "Data|Raw Data"; refreshPage() end },
         } }
-        controls[#controls + 1] = { t = "toggle", text = "Show Raw Effects", nobind = true, get = function() return CS.effects end,
-            set = function(v) CS.effects = v; refreshPage() end }
-        if CS.effects then
-            controls[#controls + 1] = { t = "text", text = "What the game does under the hood. The description above is the plain-English version." }
-            for _, line in ipairs(effectLines(card)) do controls[#controls + 1] = { t = "text", text = line } end
+        return { title = "Viewer", controls = controls }
+    end
+
+    local function rawSection(ds, e)
+        if not e then return emptySection("Raw Data") end
+        local ok, lines = pcall(API.serialize, e, ds, ST.comments)
+        local controls = {
+            { t = "text", text = "This is the table the game itself loads for " .. nameOf(ds, e) .. ", written like Luau source. It is what the game's own scripts get from require, so it can differ a little from the ModuleScript's file (the game adds Id, and may swap Icon). Comments are explanations, and the ones that say Probably are educated guesses because the real logic runs on the server." },
+            { t = "toggle", text = "Show Comments", nobind = true, get = function() return ST.comments end, set = function(v) ST.comments = v; refreshPage() end },
+            { t = "buttons", items = {
+                { label = "Copy Raw Data", fn = function()
+                    local ok2, l2 = pcall(API.serialize, e, ds, false)
+                    if ok2 then copy(toPlain(l2), "the raw data") end
+                end },
+                { label = "Copy With Comments", fn = function()
+                    local ok2, l2 = pcall(API.serialize, e, ds, true)
+                    if ok2 then copy(toPlain(l2), "the raw data with comments") end
+                end },
+            } },
+        }
+        if ok then
+            controls[#controls + 1] = { t = "codeview", chunks = toChunks(lines) }
+        else
+            controls[#controls + 1] = { t = "text", text = "Couldn't write this entry out: " .. tostring(lines) }
         end
-        return { title = "Selected Card", controls = controls }
+        return { title = "Raw Data", controls = controls }
     end
 
     function API.build()
-        local cards = allCards()
-        if #cards == 0 then
-            return { { title = "Browse Cards", controls = {
-                { t = "text", text = "Couldn't read the game's card data (ReplicatedStorage.SharedData.CardData). This page only works in Dandy's World, and only once you're in the lobby or a run." },
+        local ds = API.datasets[ST.ds]
+        if not ds then ST.ds = API.order[1]; ds = API.datasets[ST.ds] end
+        local entries = (ds and ds.list and ds.list()) or {}
+        if #entries == 0 then
+            return { { title = "Browse", controls = {
+                { t = "text", text = "Couldn't read any data for this set. This page only works in Dandy's World, and only once you're in the lobby or a run." },
                 { t = "buttons", items = { { label = "Try Again", fn = function() refreshPage() end } } },
             } } }
         end
-        local owned = ownedSet()
+        table.sort(entries, function(a, b) return nameOf(ds, a):lower() < nameOf(ds, b):lower() end)
+        local P = per(ds.id)
+        local byId = {}
+        for _, e in ipairs(entries) do byId[e.id] = e end
 
-        -- filter, then label every card that is left
-        local typeSet, types = {}, { "All" }
-        for _, c in ipairs(cards) do
-            local p = pretty(c.Type)
-            if not typeSet[p] then typeSet[p] = true; types[#types + 1] = p end
+        -- one dropdown per facet field, filled with the values that actually exist
+        local facetOpts = {}
+        for _, f in ipairs(ds.facets or {}) do
+            local set, opts = {}, { "All" }
+            for _, e in ipairs(entries) do
+                local v = e.data[f]
+                if v ~= nil and type(v) ~= "table" then
+                    local p = pretty(v)
+                    if not set[p] then set[p] = true; opts[#opts + 1] = p end
+                end
+            end
+            table.sort(opts, function(a, b)
+                if a == b then return false end
+                if a == "All" then return true end
+                if b == "All" then return false end
+                local ra, rb = RANK[a:gsub(" ", "")] or 1e9, RANK[b:gsub(" ", "")] or 1e9
+                if ra ~= rb then return ra < rb end
+                return a < b
+            end)
+            facetOpts[f] = opts
+            if not P.facet[f] then P.facet[f] = "All" end
         end
-        table.sort(types, function(a, b)
-            if a == b then return false end
-            if a == "All" then return true end
-            if b == "All" then return false end
-            return a < b
-        end)
-        local q = CS.search:lower()
+
+        local q = P.search:lower()
         local items, idOf, labelOf = {}, {}, {}
-        for _, card in ipairs(cards) do
+        for _, e in ipairs(entries) do
             local keep = true
-            if CS.rarity ~= "All" and card.Rarity ~= CS.rarity then keep = false end
-            if keep and CS.ctype ~= "All" and pretty(card.Type) ~= CS.ctype then keep = false end
-            if keep and CS.show == "Not Owned" and owned[card.Id] then keep = false end
-            if keep and CS.show == "Owned" and not owned[card.Id] then keep = false end
+            for f, want in pairs(P.facet) do
+                if want ~= "All" and pretty(e.data[f]) ~= want then keep = false end
+            end
             if keep and q ~= "" then
-                local hay = (tostring(card.Name) .. " " .. tostring(card.Id) .. " " .. tostring(card.Description or "")):lower()
+                local hay = tostring(e.id):lower()
+                for _, f in ipairs(ds.search or { "Name", "Description" }) do
+                    if e.data[f] ~= nil then hay = hay .. " " .. tostring(e.data[f]):lower() end
+                end
                 if not hay:find(q, 1, true) then keep = false end
             end
-            local kind, can = nil, false
             if keep then
-                local k, _txt, cb = status(card, owned)
-                kind, can = k, cb
-                if CS.show == "Can Buy Now" and not can then keep = false end
-            end
-            if keep then
-                local tag = (kind == "owned" and "  [Owned]") or (kind == "locked" and "  [Locked]") or (can and "  [Can Buy]") or ""
-                local label = string.format("%s  (%s, %s)%s", tostring(card.Name), tostring(card.Rarity), comma(priceOf(card)), tag)
-                items[#items + 1] = label; idOf[label] = card.Id; labelOf[card.Id] = label
+                local rar = rarityOf(ds, e)
+                local tag = ds.tagOf and ds.tagOf(e)
+                local label = nameOf(ds, e) .. (rar and ("  (" .. tostring(rar) .. ")") or "") .. (tag and ("  [" .. tostring(tag) .. "]") or "")
+                if idOf[label] then label = label .. "  [" .. tostring(e.id) .. "]" end
+                items[#items + 1] = label; idOf[label] = e.id; labelOf[e.id] = label
             end
         end
 
-        local sh = mod("shop")
-        local by = (sh and sh.PriceByRarity) or FALLBACK_PRICE
-        local browse = { title = "Browse Cards", controls = {
-            { t = "text", text = "Buy Dioda's cards from here, without walking to her shop. Pick a card to see its picture and what it does, then press Buy twice to confirm. Before it sends anything it checks what the shop checks (you don't own it yet, Research requirements, seasons, the limited shop and your " .. currency() .. "), and the server still has the final say. Prices: Common " .. comma(by.Common or 500) .. ", Rare " .. comma(by.Rare or 1000) .. ", Legendary " .. comma(by.Legendary or 2500) .. ". Dessa's in-run offers aren't shop cards, so they're not listed." },
-            { t = "readout", text = "Your " .. currency(), get = function() return comma(ambrosia()) end },
-            { t = "readout", text = "Cards Owned", get = function()
-                local have, o = 0, ownedSet()
-                for _, c in ipairs(cards) do if o[c.Id] then have = have + 1 end end
-                return have .. " / " .. #cards
-            end },
-            { t = "input", text = "Search", placeholder = "Name, description or internal name (press Enter)", get = function() return CS.search end,
-                set = function(txt, enter) CS.search = trim(txt); if enter then refreshPage() end end },
-            { t = "dropdown", text = "Show", get = function() return CS.show end, options = function() return SHOWS end,
-                set = function(o) CS.show = o; refreshPage() end },
-            { t = "dropdown", text = "Rarity", get = function() return CS.rarity end, options = function() return RARITIES end,
-                set = function(o) CS.rarity = o; refreshPage() end },
-            { t = "dropdown", text = "Type", get = function() return CS.ctype end, options = function() return types end,
-                set = function(o) CS.ctype = o; refreshPage() end },
-            { t = "text", text = items[1] and (#items .. " of " .. #cards .. " cards shown. [Can Buy] means you meet everything right now, [Locked] means a requirement, season or the limited shop is in the way.") or "" },
-            { t = "list", items = function() return items end, selected = function() return CS.sel and labelOf[CS.sel] or nil end,
-                empty = "No cards match. Try a different Show, Rarity, Type or search.",
-                onSelect = function(label)
-                    local id = idOf[label]
-                    if not id then return end
-                    CS.sel = id
-                    if not UI.pinned then UI.sel.cardshop = "Shop|Selected Card" end      -- narrow window: jump to the card's page
-                    refreshPage()
-                end },
+        local browse = { title = "Browse", controls = {
+            { t = "text", text = "Read the game's data without digging through the explorer. Pick an entry to see it in the Viewer, then open Raw Data to read the actual table with explanations next to it. This page is read-only: nothing here buys or changes anything." },
         } }
-        return { browse, selectedSection(owned) }
+        local function add(c) browse.controls[#browse.controls + 1] = c end
+        if #API.order > 1 then
+            add({ t = "dropdown", text = "Data", get = function() return ST.ds end, options = function() return API.order end,
+                set = function(o) ST.ds = o; refreshPage() end })
+        end
+        add({ t = "input", text = "Search", placeholder = "Name, description or internal name (press Enter)", get = function() return P.search end,
+            set = function(txt, enter) P.search = trim(txt); if enter then refreshPage() end end })
+        for _, f in ipairs(ds.facets or {}) do
+            add({ t = "dropdown", text = pretty(f), get = function() return P.facet[f] end, options = function() return facetOpts[f] end,
+                set = function(o) P.facet[f] = o; refreshPage() end })
+        end
+        add({ t = "text", text = #items .. " of " .. #entries .. " shown." })
+        add({ t = "list", items = function() return items end, selected = function() return P.sel and labelOf[P.sel] or nil end,
+            empty = "Nothing matches. Try clearing the search or a filter.",
+            onSelect = function(label)
+                local id = idOf[label]
+                if not id then return end
+                P.sel = id
+                if not UI.pinned then UI.sel.databrowser = "Data|Viewer" end      -- narrow window: jump to the entry's page
+                refreshPage()
+            end })
+
+        local sel = P.sel and byId[P.sel] or nil
+        return { browse, viewerSection(ds, sel), rawSection(ds, sel) }
     end
 
-    -- exposed too so you can poke at it from the console: getgenv().TonyScriptPalace.UI.cardshop
-    API.status, API.allCards, API.cardById, API.price, API.state = status, allCards, cardById, priceOf, CS
+    API.toPlain, API.toChunks, API.state = toPlain, toChunks, ST          -- exposed so the text can be reused or tested from the console
     return API
 end)()
 
---#endregion page-cardshop
+--#endregion page-databrowser
 --#region tabs
 do
 -- every master switch in one entry. Configs saved before this existed have no "switches" entry, so loading one of those leaves your switches alone.
@@ -14476,7 +14854,7 @@ UI.tabs = {
     { id = "world",      name = "World",        cat = "gameplay", icon = "world",      build = buildWorldPage },
     { id = "screen",     name = "Screen",       cat = "gameplay", icon = "esp",        build = buildScreenPage },
     { id = "automation", name = "Automation",   cat = "gameplay", icon = "automation", build = buildAutomationPage },
-    { id = "cardshop",   name = "Card Shop",    cat = "gameplay", icon = "world",      build = grouped(UI.cardshop.build, { ["Browse Cards"] = { g = "Shop", t = "Browse" }, ["Selected Card"] = { g = "Shop", pin = true } }) },
+    { id = "databrowser", name = "Data Browser", cat = "gameplay", icon = "world",     build = grouped(UI.databrowser.build, { ["Browse"] = { g = "Data" }, ["Viewer"] = { g = "Data", pin = true }, ["Raw Data"] = { g = "Data" } }) },
     -- Fun   (the id "fun" is the Skill Checks page; it is kept so saved keybinds for its toggles still find them)
     { id = "customizer", name = "Customizer",   cat = "fun",      icon = "customizer", build = grouped(Cust.build, CUSTOMIZER_GROUPS) },
     { id = "sound",      name = "Sound",        cat = "fun",      icon = "fun",        build = grouped(UI.snd.build, SOUND_GROUPS) },
