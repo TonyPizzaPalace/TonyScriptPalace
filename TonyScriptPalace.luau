@@ -787,7 +787,7 @@ local Speed = {
     Enabled = false, Mode = "Additive", Step = "Units", Floor = 0, Limit = 0, Cap = false, Auto = true,
     Add = { WalkAll = 0, WalkOdd = 0, WalkEven = 0, RunAll = 0, RunOdd = 0, RunEven = 0 },   -- speed units
     Mul = { WalkAll = 0, WalkOdd = 0, WalkEven = 0, RunAll = 0, RunOdd = 0, RunEven = 0 },   -- percent
-    Anim = { On = false, Ability = true },   -- sync animation speed with stats (Ability = ability animations follow your speed while you move or decode)
+    Anim = { On = false, Ability = true, LocalOnly = false },   -- sync animation speed with stats (Ability = ability animations follow your speed while you move or decode; LocalOnly = only your own screen gets the changed speed, other players keep seeing the game's normal speed)
     Blackout = { Mode = "Off", Sound = true, Eyes = true, Lights = true, Bulbs = true },   -- fake blackout: Off / Every Floor / Always
 }
 -- Infinite Stamina: Infinite = fake-run when out of stamina, ShowActual = stop faking the stamina bar,
@@ -1890,7 +1890,10 @@ do
         local sp = (ov and (ov:IsA("NumberValue") or ov:IsA("IntValue"))) and ov.Value or 1
         -- Animation Sync leaves this track alone (it is ours and this function owns its speed), so the sync multiplier is applied here
         local want = sp * ((an.mult and an.mult > 0) and an.mult or 1)
-        if math.abs(tr.Speed - want) > 1e-4 then tr:AdjustSpeed(want) end
+        an.baseSpeed = sp                      -- the speed other players should see (Local Only mode puts this back after each frame's animation step)
+        -- Shared mode: every AdjustSpeed is sent to the other players, so ignore changes under 1.5% instead of re-sending a tiny wobble every frame
+        local thr = Speed.Anim.LocalOnly and 1e-4 or math.max(1e-4, want * 0.015)
+        if math.abs(tr.Speed - want) > thr then tr:AdjustSpeed(want) end
     end
 
     -- Sprint icon (the game shows it while you really sprint)
@@ -2084,7 +2087,7 @@ do
     --   Idle (and everything else) is never touched.
     -- The game's own track speed is remembered per track, so nothing compounds and turning it off puts everything back.
     ------------------------------------------------------------------
-    local as = { orig = setmetatable({}, { __mode = "k" }), wrote = setmetatable({}, { __mode = "k" }), names = {}, ch = nil, active = false, base = nil }
+    local as = { orig = setmetatable({}, { __mode = "k" }), wrote = setmetatable({}, { __mode = "k" }), prio = setmetatable({}, { __mode = "k" }), names = {}, ch = nil, active = false, base = nil }
     SP.animSt = { on = false, text = "Off" }
     local WALK_KEYS = { "walkspeed", "basewalkspeed", "walk", "speed" }
     local RUN_KEYS = { "runspeed", "baserunspeed", "sprintspeed", "run" }
@@ -2165,10 +2168,24 @@ do
             local o = as.orig[tr]
             pcall(function() if o and tr.Speed == w then tr:AdjustSpeed(o) end end)
         end
-        table.clear(as.wrote); table.clear(as.orig)
+        for tr, pr in pairs(as.prio) do pcall(function() tr.Priority = pr end) end
+        table.clear(as.wrote); table.clear(as.orig); table.clear(as.prio)
         SP.animSt = { on = false, text = "Off" }
     end
     SP.animRestore = animRestore
+    -- Local Only mode: animations are stepped by the engine AFTER the render step (where animSync writes the fast speeds) and the speed is
+    -- sent to other players at the end of the frame, so putting the game's own speed back on Heartbeat keeps the fast look on your screen only.
+    local localConn = RunService.Heartbeat:Connect(function()
+        if not alive then return end
+        if not (Speed.Anim.On and Speed.Anim.LocalOnly and as.active) then return end
+        for tr, w in pairs(as.wrote) do
+            local o = as.orig[tr]
+            if o then pcall(function() if math.abs(tr.Speed - o) > 1e-4 then tr:AdjustSpeed(o) end end) end
+        end
+        local ft = an.track
+        if ft and an.baseSpeed then pcall(function() if math.abs(ft.Speed - an.baseSpeed) > 1e-4 then ft:AdjustSpeed(an.baseSpeed) end end) end
+    end)
+    SP.animLocalConn = localConn
     local function animSync(ch, hum, stats, running)
         local A = Speed.Anim
         local animator = hum:FindFirstChildOfClass("Animator")
@@ -2200,11 +2217,26 @@ do
             local kind = animKind(ch, tr)
             local m = kind and mult[kind]
             if m then
+                -- Shared mode, extraction: the other players' game already plays its own Decode copy at the normal speed, and the same priority makes
+                -- it blend with your replicated (faster) copy = choppy. One priority above, yours simply wins on their screen.
+                if kind == "Decode" and not A.LocalOnly then
+                    if tr.Priority ~= Enum.AnimationPriority.Action4 then as.prio[tr] = as.prio[tr] or tr.Priority; tr.Priority = Enum.AnimationPriority.Action4 end
+                elseif as.prio[tr] then
+                    tr.Priority = as.prio[tr]; as.prio[tr] = nil
+                end
                 local lastW = as.wrote[tr]
-                if lastW == nil or math.abs(tr.Speed - lastW) > 1e-4 then as.orig[tr] = tr.Speed end   -- first time we see it, or the game changed it
+                if lastW == nil or math.abs(tr.Speed - lastW) > 1e-4 then as.orig[tr] = tr.Speed end   -- first time we see it, or the game changed it (in Local Only mode the speed was put back to the game's value after the last frame, so this just re-reads it)
                 local want = as.orig[tr] * m
-                if math.abs(tr.Speed - want) > 1e-4 then tr:AdjustSpeed(want) end
-                as.wrote[tr] = want
+                if A.LocalOnly then
+                    -- Local Only: the fast speed lives only for this frame's animation step. The Heartbeat hook above puts the game's speed back
+                    -- before the network step, so other players keep seeing the game's own speed for your tracks.
+                    if math.abs(tr.Speed - want) > 1e-4 then tr:AdjustSpeed(want) end
+                    as.wrote[tr] = want
+                else
+                    -- Shared mode: the speed change is sent to the other players, so ignore wobble under 1.5% (a tiny re-send every frame is what makes it look choppy for them)
+                    if math.abs(tr.Speed - want) > math.max(1e-4, want * 0.015) then tr:AdjustSpeed(want) end
+                    as.wrote[tr] = tr.Speed            -- what is really on the track now, so the next frame does not mistake our own write for a change by the game
+                end
                 if tr.WeightCurrent > 0.05 then seen[kind] = m end
             else
                 local lastW = as.wrote[tr]            -- a track we changed earlier that no longer qualifies (ability ended or you stopped): back to normal
@@ -2217,7 +2249,7 @@ do
         as.active = true
         local parts = {}
         for _, k in ipairs({ "Walk", "Run", "Decode", "Ability" }) do if seen[k] then parts[#parts + 1] = string.format("%s x%.2f", k, seen[k]) end end
-        SP.animSt = { on = true, text = (#parts > 0 and ("Syncing: " .. table.concat(parts, ", ")) or "On, waiting for a walk, run or extraction animation") .. "  |  Base speeds from " .. base.info }
+        SP.animSt = { on = true, text = (#parts > 0 and ((A.LocalOnly and "Syncing (local only): " or "Syncing: ") .. table.concat(parts, ", ")) or "On, waiting for a walk, run or extraction animation") .. "  |  Base speeds from " .. base.info }
     end
 
     local function step()
@@ -2969,6 +3001,7 @@ do
         pcall(function() RunService:UnbindFromRenderStep(RS_NAME) end)
         pcall(function() if ar.holding then ar.holding = false; if toggleLike() then if clientSprinting(statsCache or LP) then fireAction("Pressed") end else fireAction("Released") end end end)
         pcall(stopRun); pcall(setIcon, false, false); pcall(barRestore); pcall(dropAction); pcall(animRestore)
+        pcall(function() if SP.animLocalConn then SP.animLocalConn:Disconnect(); SP.animLocalConn = nil end end)
     end
 
     -- called when the speed trust score drops. Only blames the script if you were boosted above normal speed.
@@ -5530,7 +5563,8 @@ end
 -- The game tints those boxes with the Toon's colour, sets the Toon's font and plays the Toon's talk blip (ReplicatedStorage.StoryScripts.CharacterInfo).
 -- This does the same thing from chat: same template (ReplicatedStorage.Parts.TextBox), same fade, same sound (through the game's own Audio module, so it
 -- follows the Voices volume), same name ("TextBox") so a new box replaces whatever the character was already showing, game lines included.
--- A Toon with no CharacterInfo entry, or a place that has none (the lobby), gets the plain white Roleplay Mode look with no sound.
+-- A Toon with no CharacterInfo entry, or a place that has none (the lobby), gets the plain white Roleplay Mode look with no sound. Roleplay Mode itself already
+-- draws exactly that for every chat message (white bubble, Dandy's font, silent), so there the game's own box is kept and nothing is drawn on top of it.
 -- Toggles: the whole thing, Dialogue Sounds, and Roleplay Style (every box white). It is all client side, so only you see the boxes.
 -- The Roblox bubbles (TextChatService.BubbleChatConfiguration) are switched off while it is on and put back exactly as they were.
 ----------------------------------------------------------------------
@@ -5582,6 +5616,13 @@ do
         return t[name] or t[(name:gsub("[^%w]", ""))]       -- "Razzle & Dazzle" -> "RazzleDazzle"
     end
 
+    local function gameDrawsBoxes()     -- Roleplay Mode's own controller already turns every chat message into a white Toon box
+        local pg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChild("PlayerGui")
+        local mg = pg and pg:FindFirstChild("MainGui")
+        local mods = mg and mg:FindFirstChild("Modules")
+        return mods ~= nil and mods:FindFirstChild("RoleplayController") ~= nil
+    end
+
     local function template(name)
         local parts = ReplicatedStorage:FindFirstChild("Parts")
         if not parts then return nil end
@@ -5620,6 +5661,12 @@ do
         local info = infoFor(name)
         local tpl = template(name)
         if not tpl then return false end
+        if not info then
+            -- no Toon data for this character. Roleplay Mode draws its own white box for every chat message (placed using the character's size), so give it a
+            -- moment to do that and, if it did, keep it instead of drawing a second one on top
+            task.wait(0.1)
+            if not hrp.Parent or hrp:FindFirstChild("TextBox") then return false end
+        end
 
         -- incoming chat text arrives HTML-escaped and the box label has RichText off, so undo the escaping
         local msg = tostring(raw or ""):gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&quot;", '"'):gsub("&apos;", "'"):gsub("&#39;", "'"):gsub("&amp;", "&")
@@ -5736,10 +5783,15 @@ do
     function TC.Set(v) TC.Enabled = v and true or false; pcall(step) end
     function TC.SetSounds(v) TC.Sounds = v and true or false end
     function TC.SetRP(v) TC.RPStyle = v and true or false end
+    TC.toonName, TC.infoFor = toonName, infoFor          -- the name tag / chat name engine below reads Toon names, colours and display names through these
+    function TC.hasInfo() return infoTable() ~= nil end
     function TC.status()
         if not TC.Enabled then return "info", "Off. Chat uses the normal Roblox bubbles." end
         if not template(nil) then return "bad", "On, but the game's text box template wasn't found, so the Roblox bubbles stay on." end
-        if not infoTable() then return "warn", "On, but this place has no Toon data, so every box is the plain white Roleplay style with no sound." end
+        if not infoTable() then
+            if gameDrawsBoxes() then return "info", "On. This is Roleplay Mode, which already shows white Toon boxes for chat, so the game's own boxes are kept." end
+            return "warn", "On, but this place has no Toon data, so every box is the plain white Roleplay style with no sound."
+        end
         return "safe", "On. Chat shows as Toon boxes above heads (" .. shown .. " so far)."
     end
     function TC.Unload()
@@ -5762,6 +5814,284 @@ do
 end
 
 --#endregion toonchat-engine
+--#region toonnames-engine
+----------------------------------------------------------------------
+-- NAME TAGS + CHAT NAMES  (Fun > Chat)
+-- Name tags: the game builds a "NameTag" billboard on every character's HumanoidRootPart (SharedUtils.PlayerBillboardNameHandler) with labels DisplayName, UserName,
+-- GroupRank (Developer/Owner) and Bottom (the equipped title and its icon). This hides or rewrites those labels. The game rewrites some of them itself (Bottom.Visible when
+-- the title changes, DisplayName when an RPName is set), so every change is re-applied the moment the game flips it back, and a slow pass catches anything else.
+-- What each label was before is remembered so turning a toggle off puts it back as the game last had it.
+-- Chat: TextChatService.OnIncomingMessage rewrites the name part of each new message's prefix (no game script uses that callback). It is only set while a chat toggle is on.
+-- Toon names come from CharacterInfo.CharacterName ("Razzle & Dazzle") or else the ToonName attribute split into words. Toon colours come from CharacterInfo.Color,
+-- so they only exist where the game has that table (matches). Everything is client side: only you see the changes.
+-- Duplicates (two players on the same Toon) can be told apart by skin ("Pebble (Extra Cheese)"), by number ("Pebble #2"), or both: with both on the number is only added
+-- when two players share the same Toon AND the same skin. Numbers go by UserId so every player running this sees the same numbers.
+----------------------------------------------------------------------
+Fun.Names = { HideDisplay = false, HideTitle = false, HideUser = false, ToonUser = false, ChatColor = false, ChatName = false, DupSkin = false, DupNum = false }
+do
+    local N = Fun.Names
+    local TC = Fun.TChat
+    local TCS = game:GetService("TextChatService")
+    local touched = {}      -- label -> { vis = what the game had, text = what the game had, changed = what we wrote }. A normal table on purpose: Roblox can drop and remake the wrapper for an
+                            -- instance, which would silently lose entries from a weak-keyed one. Entries for destroyed labels are cleared in step() below.
+    local hooks, hooked, addedConn = {}, false, nil
+    local chatOn, pending = false, false
+    local tagCount, chatCount = 0, 0
+
+    local function anyTag() return N.HideDisplay or N.HideTitle or N.HideUser or N.ToonUser end
+
+    local function pretty(s)
+        s = tostring(s or ""):gsub("(%l)(%u)", "%1 %2"):gsub("_", " ")
+        return s
+    end
+
+    local function skinOf(char)
+        local s = char:GetAttribute("CurrentSkin")
+        if type(s) ~= "string" or s == "" or s == "None" or s == "Default" then return "Default" end
+        return pretty(s)
+    end
+
+    local function toonInfoOf(plr)
+        local char = plr.Character
+        if not char then return nil end
+        local key = TC.toonName(char)
+        if not key then return nil end
+        local e = TC.infoFor(key)
+        return { plr = plr, key = key, base = (e and e.CharacterName) or pretty(key), skin = skinOf(char), color = e and e.Color }
+    end
+
+    -- label to show for every player that has a Toon: labels[userId], infos[userId]
+    local function resolve()
+        local labels, infos, groups = {}, {}, {}
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local ti = toonInfoOf(plr)
+            if ti then
+                infos[plr.UserId] = ti
+                groups[ti.base] = groups[ti.base] or {}
+                table.insert(groups[ti.base], ti)
+            end
+        end
+        for base, group in pairs(groups) do
+            if #group == 1 then
+                labels[group[1].plr.UserId] = base
+            else
+                table.sort(group, function(a, b) return a.plr.UserId < b.plr.UserId end)
+                local labelOf, same = {}, {}
+                for _, ti in ipairs(group) do
+                    local l = N.DupSkin and (base .. " (" .. ti.skin .. ")") or base
+                    labelOf[ti] = l
+                    same[l] = same[l] or {}
+                    table.insert(same[l], ti)
+                end
+                if N.DupNum then
+                    for l, g in pairs(same) do
+                        if #g > 1 then
+                            for i, ti in ipairs(g) do labelOf[ti] = l .. " #" .. i end
+                        end
+                    end
+                end
+                for _, ti in ipairs(group) do labels[ti.plr.UserId] = labelOf[ti] end
+            end
+        end
+        return labels, infos
+    end
+
+    local function hide(label, on)
+        if not label then return end
+        local t = touched[label]
+        if on then
+            if not t then t = {}; touched[label] = t end
+            if t.vis == nil then t.vis = label.Visible
+            elseif label.Visible then t.vis = true end      -- the game turned it back on, so that is what it wants now
+            if label.Visible then label.Visible = false end
+        elseif t and t.vis ~= nil then
+            label.Visible = t.vis
+            t.vis = nil
+        end
+    end
+
+    local function setText(label, want)
+        if not label then return end
+        local t = touched[label]
+        if want ~= nil then
+            if not t then t = {}; touched[label] = t end
+            if t.text == nil then t.text = label.Text end
+            if label.Text ~= want then
+                if label.Text ~= t.changed then t.text = label.Text end     -- the game wrote something new, so that is the original now
+                label.Text = want
+                t.changed = want
+            end
+        elseif t and t.text ~= nil then
+            label.Text = t.text
+            t.text, t.changed = nil, nil
+        end
+    end
+
+    local function applyTag(plr, tag, labels, infos)
+        local f = tag:FindFirstChild("Frame")
+        if not f then return end
+        hide(f:FindFirstChild("DisplayName"), N.HideDisplay)
+        hide(f:FindFirstChild("GroupRank"), N.HideTitle)
+        hide(f:FindFirstChild("Bottom"), N.HideTitle)
+        hide(f:FindFirstChild("UserName"), N.HideUser)
+        setText(f:FindFirstChild("UserName"), (N.ToonUser and infos[plr.UserId]) and labels[plr.UserId] or nil)
+        hide(f:FindFirstChild("Outline"), N.HideDisplay and N.HideUser and N.HideTitle)     -- the little bar under the name has nothing left to underline
+    end
+
+    local function applyAll()
+        local labels, infos = resolve()
+        local n = 0
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local char = plr.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local tag = hrp and hrp:FindFirstChild("NameTag")
+            if tag and tag:IsA("BillboardGui") then applyTag(plr, tag, labels, infos); n += 1 end
+        end
+        tagCount = n
+    end
+
+    local function watchTag(plr, tag)       -- re-apply the instant the game changes one of the labels
+        local f = tag:FindFirstChild("Frame")
+        if not f then return end
+        local function reapply()
+            if anyTag() and tag.Parent then
+                local labels, infos = resolve()
+                applyTag(plr, tag, labels, infos)
+            end
+        end
+        for _, nm in ipairs({ "Bottom", "DisplayName", "GroupRank", "UserName", "Outline" }) do
+            local l = f:FindFirstChild(nm)
+            if l then
+                l:GetPropertyChangedSignal("Visible"):Connect(reapply)
+                if nm == "UserName" then l:GetPropertyChangedSignal("Text"):Connect(reapply) end
+            end
+        end
+        reapply()
+    end
+
+    local function hookPlayer(plr)
+        if hooks[plr] then return end
+        local conns = {}
+        hooks[plr] = conns
+        local function hookChar(char)
+            conns[#conns + 1] = char.DescendantAdded:Connect(function(d)
+                if d.Name == "NameTag" and d:IsA("BillboardGui") then task.defer(watchTag, plr, d) end
+            end)
+            local hrp = char:FindFirstChild("HumanoidRootPart")
+            local tag = hrp and hrp:FindFirstChild("NameTag")
+            if tag then task.defer(watchTag, plr, tag) end
+        end
+        conns[#conns + 1] = plr.CharacterAdded:Connect(hookChar)
+        if plr.Character then hookChar(plr.Character) end
+    end
+
+    local function esc(s) return (tostring(s):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")) end
+    local function hex(c) return string.format("%02X%02X%02X", math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5)) end
+
+    local function chatCallback(msg)
+        local ok, res = pcall(function()
+            if not (N.ChatColor or N.ChatName) then return nil end
+            local src = msg.TextSource                  -- system messages have no speaker
+            if not src then return nil end
+            local plr = Players:GetPlayerByUserId(src.UserId)
+            if not plr then return nil end
+            local labels, infos = resolve()
+            local ti = infos[plr.UserId]
+            if not ti then return nil end
+            local shown = esc(N.ChatName and labels[plr.UserId] or plr.DisplayName)
+            if N.ChatColor and typeof(ti.color) == "Color3" then
+                shown = string.format('<font color="#%s">%s</font>', hex(ti.color), shown)
+            end
+            local prefix = msg.PrefixText or ""
+            local out
+            for _, orig in ipairs({ plr.DisplayName, plr.Name }) do      -- swap just the name inside whatever prefix the chat built, keeping its colon and any tags around it
+                local s, e = string.find(prefix, orig, 1, true)
+                if s then out = prefix:sub(1, s - 1) .. shown .. prefix:sub(e + 1); break end
+            end
+            out = out or (shown .. ":")
+            -- if the name already sat inside a coloured tag, drop that outer tag so the Toon colour is the only one
+            out = out:gsub([[<font color=["']#?%x+["']>(<font color="#%x+">.-</font>)</font>]], "%1")
+            local props = Instance.new("TextChatMessageProperties")
+            props.PrefixText = out
+            chatCount += 1
+            return props
+        end)
+        if ok then return res end
+        return nil
+    end
+
+    local function syncChat()
+        local want = N.ChatColor or N.ChatName
+        if want and not chatOn then
+            TCS.OnIncomingMessage = chatCallback
+            chatOn = true
+        elseif not want and chatOn then
+            TCS.OnIncomingMessage = nil
+            chatOn = false
+        end
+    end
+
+    local function step()
+        pcall(syncChat)
+        for label in pairs(touched) do
+            if not label:IsDescendantOf(game) then touched[label] = nil end      -- the tag was destroyed (respawn, player left), so there is nothing to put back
+        end
+        if anyTag() then
+            if not hooked then
+                hooked = true
+                for _, plr in ipairs(Players:GetPlayers()) do hookPlayer(plr) end
+                addedConn = Players.PlayerAdded:Connect(hookPlayer)
+            end
+            pcall(applyAll)
+        elseif pending then
+            pcall(applyAll)         -- every tag toggle was just turned off: put the labels back
+        end
+        pending = false
+    end
+
+    function N.Set(key, v)
+        N[key] = v and true or false
+        pending = true
+        pcall(step)
+    end
+    function N.tagStatus()
+        if not anyTag() then return "info", "Off. Name tags look the way the game makes them." end
+        return "safe", "On. Changing " .. tagCount .. " name tag" .. (tagCount == 1 and "" or "s") .. " right now."
+    end
+    function N.chatStatus()
+        if not (N.ChatColor or N.ChatName) then return "info", "Off. Chat names look normal." end
+        if N.ChatColor and not TC.hasInfo() then return "warn", "On, but this place has no Toon colours, so names keep their normal colour." end
+        return "safe", "On. " .. chatCount .. " chat name" .. (chatCount == 1 and "" or "s") .. " changed so far."
+    end
+    function N.Unload()
+        for k, v in pairs(N) do
+            if type(v) == "boolean" then N[k] = false end
+        end
+        pcall(syncChat)
+        for label, t in pairs(touched) do
+            pcall(function()
+                if t.vis ~= nil then label.Visible = t.vis end
+                if t.text ~= nil then label.Text = t.text end
+            end)
+        end
+        table.clear(touched)
+        for _, conns in pairs(hooks) do
+            for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+        end
+        table.clear(hooks)
+        if addedConn then pcall(function() addedConn:Disconnect() end); addedConn = nil end
+        hooked = false
+    end
+
+    task.spawn(function()      -- a slow pass for anything the instant re-apply above can't see (a new player, a tag made before a toggle was on)
+        while alive do
+            pcall(step)
+            task.wait(0.25)
+        end
+    end)
+end
+
+--#endregion toonnames-engine
 --#region ctrllock-engine
 ----------------------------------------------------------------------
 -- CTRLLOCK  (Fun > Camera)
@@ -6943,6 +7273,7 @@ UI.hints = {
     ["Step"] = "How big each nudge on the speed sliders is.",
     ["Sync Animation Speed With Stats"] = "Walk, run and extraction animations match your speed. Idle is left alone.",
     ["Ability Animations Follow Speed"] = "Ability animations match your speed while you move, or your decode speed while you extract.",
+    ["Local Only Animation Speed"] = "Only your screen gets the faster or slower animations. Other players keep seeing the game's normal animation speed, which avoids choppy extraction on their end. Off by default.",
     ["Fullbright"] = "See everything. Raises the ambient light, removes shadows and fog.",
     ["Everything Except Floors"] = "Noclip turns off collision for every fixed part in the game, except floors, Stairs and characters.",
     ["Adblocker"] = "Blocks Twisted Vee's popups so they never show up. Her slowness still applies.",
@@ -8120,11 +8451,13 @@ end
 function UI.buildAnimationsPage()
     local secs = {}
     secs[#secs + 1] = { title = "Animation Sync", controls = {
-        { t = "text", text = "Makes your animations match how fast you're actually moving, so you don't look like you're ice skating. Walk and run animations speed up or slow down depending on your speed compared to your toon's normal speed. Extraction and ability animations follow along too. While you extract, your speed is set to your normal walk speed instead of 0 (the run speed if you're on a treadmill), and your speed modifier and skill check bonuses pause until you stop, so everything stays in sync. Idle animations are never touched. It's visual only, and only you see it." },
+        { t = "text", text = "Makes your animations match how fast you're actually moving, so you don't look like you're ice skating. Walk and run animations speed up or slow down depending on your speed compared to your toon's normal speed. Extraction and ability animations follow along too. While you extract, your speed is set to your normal walk speed instead of 0 (the run speed if you're on a treadmill), and your speed modifier and skill check bonuses pause until you stop, so everything stays in sync. Idle animations are never touched. By default the changed speed is also sent to the other players, and that can look choppy to them, since the game also plays its own copy at the normal speed. If so, turn on Local Only Animation Speed below." },
         { t = "toggle", text = "Sync Animation Speed With Stats", get = function() return Speed.Anim.On end,
             set = function(v) Speed.Anim.On = v; if not v then SP.animRestore() end end },
         { t = "toggle", text = "Ability Animations Follow Speed", get = function() return Speed.Anim.Ability end,
             set = function(v) Speed.Anim.Ability = v end },
+        { t = "toggle", text = "Local Only Animation Speed", get = function() return Speed.Anim.LocalOnly end,
+            set = function(v) Speed.Anim.LocalOnly = v; SP.animRestore() end },
         { t = "livetext", get = function() return "info", SP.animSt.text end },
     } }
     return secs
@@ -8133,15 +8466,8 @@ end
 -- Fun > Chat
 function UI.buildChatPage()
     return {
-        { title = "Blotspeak", controls = {
-            { t = "text", text = "Blotspeak changes what you type in chat before it gets sent. Right now that means your messages come out backwards. Anything starting with / (a command) is left alone." },
-            { t = "toggle", text = "Enable Blotspeak", get = function() return Fun.Blot.Enabled end,
-                set = function(v) Fun.Blot.Set(v); toast(v and "Blotspeak on. Your chat goes out backwards." or "Blotspeak off. Chat is normal again.", "info") end },
-            { t = "livetext", get = function() return Fun.Blot.status() end },
-            { t = "text", text = "Right-click the toggle to give it a keybind or an on-screen button, so you can flip it without opening the menu. It needs an executor that supports getconnections, and nothing is hooked while it's off." },
-        } },
         { title = "Toon Chat Boxes", controls = {
-            { t = "text", text = "Shows what players type in chat as the little Toon dialogue boxes above their heads, instead of the Roblox chat bubbles. Each box uses that Toon's colour and font and plays that Toon's talk sound. A Toon the game has no data for gets a plain white box with no sound. Only you see the boxes, and a new one replaces any line the character was already showing." },
+            { t = "text", text = "Shows what players type in chat as the little Toon dialogue boxes above their heads, instead of the Roblox chat bubbles. Each box uses that Toon's colour and font and plays that Toon's talk sound. A Toon the game has no data for gets a plain white box with no sound. Roleplay Mode already shows white boxes like that, so this leaves them alone there. Only you see the boxes, and a new one replaces any line the character was already showing." },
             { t = "toggle", text = "Enable Toon Chat Boxes", get = function() return Fun.TChat.Enabled end,
                 set = function(v) Fun.TChat.Set(v); toast(v and "Toon chat boxes on. The Roblox bubbles are off." or "Toon chat boxes off. The Roblox bubbles are back.", "info") end },
             { t = "toggle", text = "Dialogue Sounds", get = function() return Fun.TChat.Sounds end,
@@ -8150,6 +8476,41 @@ function UI.buildChatPage()
                 set = function(v) Fun.TChat.SetRP(v); toast(v and "Every box is white, like Roleplay Mode." or "Boxes use each Toon's colour again.", "info") end },
             { t = "livetext", get = function() return Fun.TChat.status() end },
             { t = "text", text = "Roleplay Style Boxes makes every box white and uses the standard font. It keeps the sounds unless you also turn Dialogue Sounds off, which gives the fully silent Roleplay look. Whispers aren't shown as boxes." },
+        } },
+        { title = "Name Tags", controls = {
+            { t = "text", text = "Changes the name tags above players' heads. Only you see the changes, and the game's own tags come back when you turn a toggle off. The game doesn't show your own tag to you." },
+            { t = "toggle", text = "Hide Display Names", get = function() return Fun.Names.HideDisplay end,
+                set = function(v) Fun.Names.Set("HideDisplay", v); toast(v and "Display names hidden." or "Display names are back.", "info") end },
+            { t = "toggle", text = "Hide Titles", get = function() return Fun.Names.HideTitle end,
+                set = function(v) Fun.Names.Set("HideTitle", v); toast(v and "Titles hidden." or "Titles are back.", "info") end },
+            { t = "toggle", text = "Hide Usernames", get = function() return Fun.Names.HideUser end,
+                set = function(v) Fun.Names.Set("HideUser", v); toast(v and "Usernames hidden." or "Usernames are back.", "info") end },
+            { t = "toggle", text = "Show Toon Names Instead Of Usernames", get = function() return Fun.Names.ToonUser end,
+                set = function(v) Fun.Names.Set("ToonUser", v); toast(v and "Usernames now show each player's Toon." or "Usernames are back.", "info") end },
+            { t = "livetext", get = function() return Fun.Names.tagStatus() end },
+            { t = "text", text = "Hide Titles also hides the Developer and Owner tag above a name. Hide Usernames wins over Show Toon Names. Turn on Hide Display Names and Show Toon Names Instead Of Usernames together to make everyone anonymous." },
+        } },
+        { title = "Chat Names", controls = {
+            { t = "text", text = "Changes how players' names look in the Roblox chat window. Only new messages change, and only you see it. Colours come from each Toon's own colour, so they only work where the game has that data, which is matches." },
+            { t = "toggle", text = "Toon Colors In Chat", get = function() return Fun.Names.ChatColor end,
+                set = function(v) Fun.Names.Set("ChatColor", v); toast(v and "Chat names use each Toon's colour." or "Chat names use their normal colour.", "info") end },
+            { t = "toggle", text = "Toon Names In Chat", get = function() return Fun.Names.ChatName end,
+                set = function(v) Fun.Names.Set("ChatName", v); toast(v and "Chat shows each player's Toon name." or "Chat shows normal names.", "info") end },
+            { t = "livetext", get = function() return Fun.Names.chatStatus() end },
+        } },
+        { title = "Duplicate Toons", controls = {
+            { t = "text", text = "When two players use the same Toon, their Toon names would look identical. These tell them apart, both above heads and in chat, wherever Toon names are on. Turn both on to add the skin first and a number only when two players also share the same skin." },
+            { t = "toggle", text = "Tell Duplicate Toons Apart By Skin", get = function() return Fun.Names.DupSkin end,
+                set = function(v) Fun.Names.Set("DupSkin", v); toast(v and "Duplicate Toons show their skin, like Pebble (Extra Cheese)." or "Duplicate Toons don't show their skin.", "info") end },
+            { t = "toggle", text = "Tell Duplicate Toons Apart By Number", get = function() return Fun.Names.DupNum end,
+                set = function(v) Fun.Names.Set("DupNum", v); toast(v and "Duplicate Toons are numbered, like Pebble #2." or "Duplicate Toons aren't numbered.", "info") end },
+        } },
+        { title = "Blotspeak", controls = {
+            { t = "text", text = "Blotspeak changes what you type in chat before it gets sent. Right now that means your messages come out backwards. Anything starting with / (a command) is left alone." },
+            { t = "toggle", text = "Enable Blotspeak", get = function() return Fun.Blot.Enabled end,
+                set = function(v) Fun.Blot.Set(v); toast(v and "Blotspeak on. Your chat goes out backwards." or "Blotspeak off. Chat is normal again.", "info") end },
+            { t = "livetext", get = function() return Fun.Blot.status() end },
+            { t = "text", text = "Right-click the toggle to give it a keybind or an on-screen button, so you can flip it without opening the menu. It needs an executor that supports getconnections, and nothing is hooked while it's off." },
         } },
     }
 end
@@ -14984,6 +15345,8 @@ Features.switches = {
             AutoDefault = Auto.Default, AutoCircle = Auto.Circle, AutoTreadmill = Auto.Treadmill, AutoSwimmy = Auto.Swimmy, AutoInstant = Auto.Instant,
             Pursuer = pc.Enabled, MoreSkillChecks = Fun.Enabled, Blotspeak = Fun.Blot.Enabled, ChaseQuit = Auto.ChaseQuit, Ctrllock = Fun.Ctrl.On,
             ToonChatBoxes = Fun.TChat.Enabled, ToonChatSounds = Fun.TChat.Sounds, ToonChatRoleplay = Fun.TChat.RPStyle,
+            HideDisplayNames = Fun.Names.HideDisplay, HideTitles = Fun.Names.HideTitle, HideUsernames = Fun.Names.HideUser, ToonNamesAboveHeads = Fun.Names.ToonUser,
+            ToonChatColors = Fun.Names.ChatColor, ToonChatNames = Fun.Names.ChatName, DuplicatesBySkin = Fun.Names.DupSkin, DuplicatesByNumber = Fun.Names.DupNum,
             AutoAbility = Auto.Ability.On, AutoAbilityCustom = Auto.Ability.Custom, AutoAbilityAll = Auto.Ability.All,
             AutoAbilitySpotted = Auto.Ability.Spotted, AutoAbilityChasing = Auto.Ability.Chasing, AutoAbilityStrict = Auto.Ability.Strict,
             AutoInspire = Auto.Inspire.Auto, InstantInspire = Auto.Inspire.Instant,
@@ -15017,6 +15380,10 @@ Features.switches = {
         if has("ToonChatSounds") then Fun.TChat.SetSounds(d.ToonChatSounds) end
         if has("ToonChatRoleplay") then Fun.TChat.SetRP(d.ToonChatRoleplay) end
         if has("ToonChatBoxes") then Fun.TChat.Set(d.ToonChatBoxes) end
+        for k, key in pairs({ HideDisplayNames = "HideDisplay", HideTitles = "HideTitle", HideUsernames = "HideUser", ToonNamesAboveHeads = "ToonUser",
+            ToonChatColors = "ChatColor", ToonChatNames = "ChatName", DuplicatesBySkin = "DupSkin", DuplicatesByNumber = "DupNum" }) do
+            if has(k) then Fun.Names.Set(key, d[k]) end
+        end
         for k, key in pairs({ AutoAbility = "On", AutoAbilityCustom = "Custom", AutoAbilityAll = "All", AutoAbilitySpotted = "Spotted", AutoAbilityChasing = "Chasing", AutoAbilityStrict = "Strict" }) do
             if has(k) then Auto.Ability[key] = d[k] end
         end
@@ -15788,6 +16155,7 @@ function Destroy()
     pcall(Fun.Blot.Unload)
     pcall(Fun.Ctrl.Unload)
     pcall(Fun.TChat.Unload)
+    pcall(Fun.Names.Unload)
     pcall(UI.snd.Destroy)
     pcall(UI.binds.destroy)
     pcall(function() sndHolder:Destroy() end)
