@@ -5824,7 +5824,7 @@ end
 -- Chat: TextChatService.OnIncomingMessage rewrites the name part of each new message's prefix (no game script uses that callback). It is only set while a chat toggle is on.
 -- Toon names come from CharacterInfo.CharacterName ("Razzle & Dazzle") or else the ToonName attribute split into words. Toon colours come from CharacterInfo.Color,
 -- so they only exist where the game has that table (matches). Everything is client side: only you see the changes.
--- Duplicates (two players on the same Toon) can be told apart by skin ("Pebble (Extra Cheese)"), by number ("Pebble #2"), or both: with both on the number is only added
+-- Duplicates (two players on the same Toon) can be told apart by skin ("Pebble (Extra Cheese)", using the name the shop shows for the skin), by number ("Pebble #2"), or both: with both on the number is only added
 -- when two players share the same Toon AND the same skin. Numbers go by UserId so every player running this sees the same numbers.
 ----------------------------------------------------------------------
 Fun.Names = { HideDisplay = false, HideTitle = false, HideUser = false, ToonUser = false, ChatColor = false, ChatName = false, DupSkin = false, DupNum = false }
@@ -5845,9 +5845,25 @@ do
         return s
     end
 
-    local function skinOf(char)
+    -- the skin name as the shop shows it: ReplicatedStorage.SharedData.SkinData.<Toon>.<Skin> is a module with a Name field ("Starry Night" for AstroStar). Looked up once per skin,
+    -- and if a skin has no module the internal name is split into words instead ("ExtraCheese" -> "Extra Cheese")
+    local skinCache = {}
+    local function skinOf(char, toonKey)
         local s = char:GetAttribute("CurrentSkin")
         if type(s) ~= "string" or s == "" or s == "None" or s == "Default" then return "Default" end
+        local ck = tostring(toonKey) .. "/" .. s
+        if skinCache[ck] then return skinCache[ck] end
+        local sd = ReplicatedStorage:FindFirstChild("SharedData")
+        sd = sd and sd:FindFirstChild("SkinData")
+        local folder = sd and toonKey and (sd:FindFirstChild(toonKey) or sd:FindFirstChild((toonKey:gsub("[^%w]", ""))))
+        local mod = folder and folder:FindFirstChild(s)
+        if mod and mod:IsA("ModuleScript") then
+            local ok, t = pcall(require, mod)
+            if ok and type(t) == "table" and type(t.Name) == "string" and t.Name ~= "" then
+                skinCache[ck] = t.Name
+                return t.Name
+            end
+        end
         return pretty(s)
     end
 
@@ -5857,7 +5873,7 @@ do
         local key = TC.toonName(char)
         if not key then return nil end
         local e = TC.infoFor(key)
-        return { plr = plr, key = key, base = (e and e.CharacterName) or pretty(key), skin = skinOf(char), color = e and e.Color }
+        return { plr = plr, key = key, base = (e and e.CharacterName) or pretty(key), skin = skinOf(char, key), color = e and e.Color }
     end
 
     -- label to show for every player that has a Toon: labels[userId], infos[userId]
@@ -8499,7 +8515,7 @@ function UI.buildChatPage()
             { t = "livetext", get = function() return Fun.Names.chatStatus() end },
         } },
         { title = "Duplicate Toons", controls = {
-            { t = "text", text = "When two players use the same Toon, their Toon names would look identical. These tell them apart, both above heads and in chat, wherever Toon names are on. Turn both on to add the skin first and a number only when two players also share the same skin." },
+            { t = "text", text = "When two players use the same Toon, their Toon names would look identical. These tell them apart, both above heads and in chat, wherever Toon names are on. Skins use the names the shop shows. Turn both on to add the skin first and a number only when two players also share the same skin." },
             { t = "toggle", text = "Tell Duplicate Toons Apart By Skin", get = function() return Fun.Names.DupSkin end,
                 set = function(v) Fun.Names.Set("DupSkin", v); toast(v and "Duplicate Toons show their skin, like Pebble (Extra Cheese)." or "Duplicate Toons don't show their skin.", "info") end },
             { t = "toggle", text = "Tell Duplicate Toons Apart By Number", get = function() return Fun.Names.DupNum end,
