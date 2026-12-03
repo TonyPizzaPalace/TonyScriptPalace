@@ -1891,9 +1891,7 @@ do
         -- Animation Sync leaves this track alone (it is ours and this function owns its speed), so the sync multiplier is applied here
         local want = sp * ((an.mult and an.mult > 0) and an.mult or 1)
         an.baseSpeed = sp                      -- the speed other players should see (Local Only mode puts this back after each frame's animation step)
-        -- Shared mode: every AdjustSpeed is sent to the other players, so ignore changes under 1.5% instead of re-sending a tiny wobble every frame
-        local thr = Speed.Anim.LocalOnly and 1e-4 or math.max(1e-4, want * 0.015)
-        if math.abs(tr.Speed - want) > thr then tr:AdjustSpeed(want) end
+        if math.abs(tr.Speed - want) > 1e-4 then tr:AdjustSpeed(want) end
     end
 
     -- Sprint icon (the game shows it while you really sprint)
@@ -2233,9 +2231,9 @@ do
                     if math.abs(tr.Speed - want) > 1e-4 then tr:AdjustSpeed(want) end
                     as.wrote[tr] = want
                 else
-                    -- Shared mode: the speed change is sent to the other players, so ignore wobble under 1.5% (a tiny re-send every frame is what makes it look choppy for them)
-                    if math.abs(tr.Speed - want) > math.max(1e-4, want * 0.015) then tr:AdjustSpeed(want) end
-                    as.wrote[tr] = tr.Speed            -- what is really on the track now, so the next frame does not mistake our own write for a change by the game
+                    -- Shared mode: the speed change stays on the track, so other players see it too
+                    if math.abs(tr.Speed - want) > 1e-4 then tr:AdjustSpeed(want) end
+                    as.wrote[tr] = want
                 end
                 if tr.WeightCurrent > 0.05 then seen[kind] = m end
             else
