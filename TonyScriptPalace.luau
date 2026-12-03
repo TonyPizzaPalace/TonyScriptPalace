@@ -16,7 +16,8 @@
         pinned next to whatever you're editing.
 
     Styles (Options > Appearance, the last one you used loads next time)
-        Dandy's World (default) | Frutiger Aero (all lowercase) | XMB / PlayStation | Windows XP Luna
+        Dandy's World (default) | Frutiger Aero (all lowercase) | XMB / PlayStation | Windows XP Luna | Nintendo 3DS
+        (Nintendo 3DS: HOME Menu look, 3DS sound effects and the Home Menu music. They download once, the first time that style is used.)
         The Dandy's World API Library loads in the background and feeds the Game Info section on the World tab.
 
     Window stuff
@@ -130,6 +131,24 @@ local XP_PRESETS = {
     ["Windows Classic"] = { title = C(10, 36, 106),   face = C(212, 208, 200), accent = C(10, 36, 106),   pane = C(166, 178, 210) },
 }
 
+local N3DS_KEYS = {
+    { "bg", "Background" }, { "panel", "Panels" }, { "accent", "Highlight" }, { "text", "Text" },
+}
+local N3DS_ORDER = { "Classic White", "Aqua Blue", "Mint Green", "Sakura Pink", "Sunny Yellow", "Lavender", "Mario Red", "Dark Gray", "Midnight Blue", "Black" }
+local N3DS_PRESETS = {
+    ["Classic White"] = { bg = C(234, 236, 240), panel = C(255, 255, 255), accent = C(30, 160, 226),  text = C(70, 74, 84) },
+    ["Aqua Blue"]     = { bg = C(204, 235, 250), panel = C(250, 253, 255), accent = C(0, 148, 222),   text = C(30, 68, 98) },
+    ["Mint Green"]    = { bg = C(212, 243, 226), panel = C(252, 255, 253), accent = C(36, 178, 118),  text = C(28, 80, 56) },
+    ["Sakura Pink"]   = { bg = C(252, 224, 236), panel = C(255, 252, 253), accent = C(232, 96, 148),  text = C(112, 48, 72) },
+    ["Sunny Yellow"]  = { bg = C(255, 242, 198), panel = C(255, 254, 248), accent = C(238, 166, 16),  text = C(100, 72, 10) },
+    ["Lavender"]      = { bg = C(230, 222, 250), panel = C(253, 252, 255), accent = C(138, 98, 222),  text = C(68, 48, 110) },
+    ["Mario Red"]     = { bg = C(240, 232, 230), panel = C(255, 255, 255), accent = C(226, 48, 44),   text = C(84, 62, 60) },
+    -- dark themes: a background that dark switches the whole skin to its dark palette
+    ["Dark Gray"]     = { bg = C(44, 46, 52),    panel = C(62, 65, 73),    accent = C(66, 168, 236),  text = C(230, 233, 240) },
+    ["Midnight Blue"] = { bg = C(20, 26, 44),    panel = C(34, 44, 70),    accent = C(96, 164, 255),  text = C(226, 233, 248) },
+    ["Black"]         = { bg = C(16, 16, 18),    panel = C(34, 34, 38),    accent = C(240, 150, 40),  text = C(236, 236, 240) },
+}
+
 -- Dandy's World skin (default): dark striped panels, thick black outlines, yellow headers, orange sliders
 local DANDY = {}
 DANDY.keys = {
@@ -154,17 +173,18 @@ DANDY.presets = {
 --#endregion colors
 --#region settings
 -- UI settings (persisted)
-local STYLE_LIST = { "dandy", "aero", "xmb", "xp" }   -- dandy = default
+local STYLE_LIST = { "dandy", "aero", "xmb", "xp", "n3ds" }   -- dandy = default
 local function validStyle(s) return table.find(STYLE_LIST, s) ~= nil end
-local function defaultWin() return { dandy = { w = 960, h = 600 }, aero = { w = 860, h = 560 }, xmb = { w = 940, h = 580 }, xp = { w = 860, h = 560 } } end
+local function defaultWin() return { dandy = { w = 960, h = 600 }, aero = { w = 860, h = 560 }, xmb = { w = 940, h = 580 }, xp = { w = 860, h = 560 }, n3ds = { w = 900, h = 580 } } end
 
 local S = {
     style = "dandy", keybind = "RightShift", scale = 1, fullscreen = false, orb = true, startHidden = false,
-    autoload = true, lastConfig = "", pos = nil, sounds = true, sfxVol = 1, win = defaultWin(),
+    autoload = true, lastConfig = "", pos = nil, sounds = true, sfxVol = 1, music = true, musicVol = 0.5, win = defaultWin(),
     dandy = { preset = "Dandy's World", colors = copyT(DANDY.presets["Dandy's World"]) },
     aero = { preset = "Default", colors = copyT(AERO_PRESETS["Default"]) },
     xmb = { preset = "Classic Blue", colors = copyT(XMB_PRESETS["Classic Blue"]), speed = 1, alpha = 0.8 },
     xp = { preset = "Luna Blue", colors = copyT(XP_PRESETS["Luna Blue"]) },
+    n3ds = { preset = "Classic White", colors = copyT(N3DS_PRESETS["Classic White"]) },
 }
 local dirty = false
 
@@ -177,11 +197,12 @@ end
 local function saveSettings()
     local s = jsonEncode({
         v = 2, style = S.style, keybind = S.keybind, scale = S.scale, fullscreen = S.fullscreen, orb = S.orb, startHidden = S.startHidden,
-        autoload = S.autoload, lastConfig = S.lastConfig, pos = S.pos, win = S.win, sounds = S.sounds, sfxVol = S.sfxVol,
+        autoload = S.autoload, lastConfig = S.lastConfig, pos = S.pos, win = S.win, sounds = S.sounds, sfxVol = S.sfxVol, music = S.music, musicVol = S.musicVol,
         dandy = { preset = S.dandy.preset, colors = packColors(S.dandy.colors) },
         aero = { preset = S.aero.preset, colors = packColors(S.aero.colors) },
         xmb = { preset = S.xmb.preset, colors = packColors(S.xmb.colors), speed = S.xmb.speed, alpha = S.xmb.alpha },
         xp = { preset = S.xp.preset, colors = packColors(S.xp.colors) },
+        n3ds = { preset = S.n3ds.preset, colors = packColors(S.n3ds.colors) },
     })
     if s then writeFile(SETTINGS_F, s) end
 end
@@ -199,6 +220,8 @@ do -- startup load
         if s.autoload ~= nil then S.autoload = s.autoload and true or false end
         if s.sounds ~= nil then S.sounds = s.sounds and true or false end
         S.sfxVol = math.clamp(tonumber(s.sfxVol) or 1, 0, 1)
+        if s.music ~= nil then S.music = s.music and true or false end
+        S.musicVol = math.clamp(tonumber(s.musicVol) or 0.5, 0, 1)
         if type(s.lastConfig) == "string" then S.lastConfig = s.lastConfig end
         if type(s.pos) == "table" and tonumber(s.pos.x) and tonumber(s.pos.y) then S.pos = { x = s.pos.x, y = s.pos.y } end
         if type(s.win) == "table" then
@@ -207,7 +230,7 @@ do -- startup load
                 if type(w) == "table" and tonumber(w.w) and tonumber(w.h) then S.win[k] = { w = w.w, h = w.h } end
             end
         end
-        for _, k in ipairs({ "dandy", "aero", "xmb", "xp" }) do
+        for _, k in ipairs({ "dandy", "aero", "xmb", "xp", "n3ds" }) do
             local d = s[k]
             if type(d) == "table" then
                 if type(d.preset) == "string" then S[k].preset = d.preset end
@@ -6196,6 +6219,11 @@ local F_AERO = { reg = Enum.Font.SourceSans, semi = Enum.Font.SourceSansSemibold
 local F_XMB  = { reg = Enum.Font.Gotham, semi = Enum.Font.GothamMedium, bold = Enum.Font.GothamBold }
 local F_DANDY = { reg = Enum.Font.SourceSansSemibold, semi = Enum.Font.FredokaOne, bold = Enum.Font.FredokaOne }
 local F_XP   = { reg = Enum.Font.Arial, semi = Enum.Font.Arial, bold = Enum.Font.ArialBold }   -- closest thing to Tahoma
+local F_N3DS = { reg = Enum.Font.GothamMedium, semi = Enum.Font.GothamMedium, bold = Enum.Font.FredokaOne }   -- rounded, like the 3DS system font
+do
+    local ok, f = pcall(function() return Enum.Font.Nunito end)   -- Nunito is the closest to the real thing, Gotham Medium is the fallback
+    if ok and f then F_N3DS.reg = f; F_N3DS.semi = f end
+end
 local AL, AC, AR = Enum.TextXAlignment.Left, Enum.TextXAlignment.Center, Enum.TextXAlignment.Right
 
 local function gconnect(sig, fn) local c = sig:Connect(fn); guiConns[#guiConns + 1] = c; return c end
@@ -6227,6 +6255,22 @@ local function makeTokens()
         local c = S.dandy.colors
         return { kind = "dandy", c = c, F = F_DANDY, dark = true, text = C(240, 240, 244), dim = C(196, 196, 204), size = 18, rowH = 40,
             accent = c.header, fill = c.fill, minW = 720, minH = 440 }
+    end
+    if S.style == "n3ds" then
+        local c = S.n3ds.colors
+        local dark, p = lum(c.bg) < 0.45, c.panel
+        local n   -- n = the palette every 3DS widget draws from, so light and dark share one set of widgets
+        if dark then
+            n = { top = p:Lerp(WHITE, 0.14), bot = p:Lerp(BLACK, 0.12), edge = p:Lerp(WHITE, 0.38), cardEdge = p:Lerp(WHITE, 0.16), rim = p:Lerp(WHITE, 0.3),
+                field = c.bg:Lerp(BLACK, 0.3), fieldEdge = p:Lerp(WHITE, 0.32), groove = c.bg:Lerp(BLACK, 0.35), menuBg = p, pickerBg = p,
+                previewBg = c.bg:Lerp(BLACK, 0.25), swatchEdge = p:Lerp(WHITE, 0.55), head = c.accent:Lerp(WHITE, 0.2) }
+        else
+            n = { top = WHITE, bot = C(221, 224, 230), edge = C(168, 172, 182), cardEdge = C(206, 210, 218), rim = C(150, 154, 164), field = WHITE,
+                fieldEdge = C(176, 180, 190), groove = C(206, 210, 220), menuBg = WHITE, pickerBg = C(246, 247, 250), previewBg = C(238, 240, 246),
+                swatchEdge = C(150, 154, 162), head = c.accent:Lerp(BLACK, 0.25) }
+        end
+        return { kind = "n3ds", c = c, n = n, F = F_N3DS, dark = dark, text = c.text, dim = c.text:Lerp(c.bg, 0.4), size = 16, rowH = 38,
+            accent = c.accent, minW = 640, minH = 420 }
     end
     if S.style == "xp" then
         local c = S.xp.colors
@@ -6350,6 +6394,38 @@ local SOUND_SETS = {
         ng     = { "rbxasset://sounds/bass.mp3", 0.5, 1, "Windows XP Critical Stop.wav" },
         boot   = { "", 0.6, 1, "Windows XP Startup.wav" },
     },
+    -- Nintendo 3DS HOME Menu. 4th value = file name in the 3DS sound folder (downloaded once the first time the style is used, then cached).
+    -- Until a file is ready the stock Roblox sound in slot 1 plays instead (the two empty ones stay silent).
+    -- hover / tick / scroll / typing are rate limited (see SOUND_GAP) because they fire constantly.
+    n3ds = {
+        hover       = { "rbxasset://sounds/clickfast.wav", 0.3, 1, "SE_CTR_HOME_ICON_OVER.wav" },
+        click       = { "rbxasset://sounds/button.wav", 0.5, 1, "SE_CTR_COMMON_BUTTON.wav" },
+        on          = { "rbxasset://sounds/electronicpingshort.wav", 0.55, 1, "SE_CTR_HOME_CHECK_BTN.wav" },
+        off         = { "rbxasset://sounds/electronicpingshort.wav", 0.55, 1, "SE_CTR_HOME_CHECK_BTN_OFF.wav" },
+        open        = { "rbxasset://sounds/snap.mp3", 0.5, 1, "SE_CTR_HOME_HOMEBUTTON_RETURN.wav" },      -- show the window
+        close       = { "rbxasset://sounds/clickfast.wav", 0.5, 1, "SE_CTR_COMMON_RETURN.wav" },          -- hide the window
+        category    = { "rbxasset://sounds/snap.mp3", 0.5, 1, "SE_CTR_BADGE_CHANGE_CATEGORY.wav" },       -- top tab
+        tick        = { "rbxasset://sounds/switch.wav", 0.3, 1, "SE_CTR_HOME_SLIDE_BTN_CENTER.wav" },     -- slider drag
+        edge        = { "rbxasset://sounds/switch.wav", 0.4, 1, "SE_CTR_HOME_SLIDE_BTN_EDGE.wav" },       -- slider / stepper hits its end
+        inc         = { "rbxasset://sounds/switch.wav", 0.45, 1, "SE_CTR_HOME_LINE_INC.wav" },
+        dec         = { "rbxasset://sounds/switch.wav", 0.45, 1, "SE_CTR_HOME_LINE_DEC.wav" },
+        option      = { "rbxasset://sounds/snap.mp3", 0.5, 1, "SE_CTR_HOME_OPEN_FOLDER.wav" },            -- dropdown / picker opens
+        optionClose = { "rbxasset://sounds/clickfast.wav", 0.5, 1, "SE_CTR_HOME_CLOSE_FOLDER.wav" },      -- dropdown closes
+        ok          = { "rbxasset://sounds/electronicpingshort.wav", 0.55, 1, "SE_CTR_COMMON_OK.wav" },
+        cancel      = { "rbxasset://sounds/clickfast.wav", 0.5, 1, "SE_CTR_COMMON_CANCEL.wav" },
+        err         = { "rbxasset://sounds/bass.mp3", 0.5, 1, "SE_CTR_COMMON_ERROR.wav" },
+        ng          = { "rbxasset://sounds/bass.mp3", 0.45, 1, "SE_CTR_HOME_CHECK_BTN_INVALID.wav" },     -- "that doesn't work" (empty name, bad input...)
+        scroll      = { "rbxasset://sounds/clickfast.wav", 0.3, 1, "SE_CTR_COMMON_SCROLL_LIST.wav" },
+        scrollEnd   = { "rbxasset://sounds/clickfast.wav", 0.4, 1, "SE_CTR_COMMON_SCROLL_END.wav" },
+        grab        = { "rbxasset://sounds/clickfast.wav", 0.45, 1, "SE_CTR_HOME_ICON_GRAB.wav" },        -- start dragging the window
+        release     = { "rbxasset://sounds/clickfast.wav", 0.45, 1, "SE_CTR_HOME_ICON_RELEASE.wav" },     -- drop it
+        typing      = { "rbxasset://sounds/clickfast.wav", 0.25, 1, "SE_CTR_COMMON_SCROLL_TEXT.wav" },
+        notice      = { "rbxasset://sounds/electronicpingshort.wav", 0.5, 1, "SE_CTR_COMMON_NOTICE.wav" },   -- hotkey messages while the hub is hidden
+        popup       = { "rbxasset://sounds/electronicpingshort.wav", 0.5, 1, "SE_CTR_HOME_POPUP_INF.wav" },  -- the "ready" message when the hub starts
+        dialog      = { "rbxasset://sounds/snap.mp3", 0.5, 1, "SE_CTR_COMMON_DIALOG.wav" },                  -- "Sure?" confirmations
+        wait        = { "", 0.5, 1, "SE_CTR_COMMON_WAIT.wav" },                                              -- a scan / reload started
+        waitEnd     = { "", 0.5, 1, "SE_CTR_COMMON_WAIT_END.wav" },                                          -- the API library finished loading
+    },
 }
 local SND_FALLBACK = {  -- used only if a Dandy or Aero asset id fails to load
     hover = "rbxasset://sounds/clickfast.wav", click = "rbxasset://sounds/button.wav",
@@ -6358,7 +6434,7 @@ local SND_FALLBACK = {  -- used only if a Dandy or Aero asset id fails to load
     ok = "rbxasset://sounds/victory.wav", err = "rbxasset://sounds/bass.mp3",
     close = "rbxasset://sounds/clickfast.wav", option = "rbxasset://sounds/snap.mp3",
 }
-local uiSnd = { dandy = {}, aero = {}, xmb = {}, xp = {} }
+local uiSnd = { dandy = {}, aero = {}, xmb = {}, xp = {}, n3ds = {} }
 for style, set in pairs(SOUND_SETS) do
     for k, d in pairs(set) do
         local snd = Instance.new("Sound")
@@ -6374,7 +6450,9 @@ for style, set in pairs(SOUND_SETS) do
     end
 end
 local SOUND_ALIAS = { ng = "err", close = "click", option = "open" }  -- a skin without that sound uses this one
-local soundReady = { xmb = {}, xp = {} }  -- [style][sound name] = true once its file is loaded
+local soundReady = { xmb = {}, xp = {}, n3ds = {} }  -- [style][sound name] = true once its file is loaded
+local SOUND_GAP = { hover = 0.07, tick = 0.045, scroll = 0.07, typing = 0.04 }   -- 3DS skin only: the least seconds between two plays of a sound
+local lastSnd = {}
 local function ui(name)
     if not S.sounds or S.sfxVol <= 0 then return end
     local set = SOUND_SETS[S.style]
@@ -6382,6 +6460,11 @@ local function ui(name)
     local def = set and set[name]
     local base = uiSnd[S.style] and uiSnd[S.style][name]
     if not (def and base) then return end
+    if S.style == "n3ds" and SOUND_GAP[name] then
+        local now = os.clock()
+        if now - (lastSnd[name] or 0) < SOUND_GAP[name] then return end
+        lastSnd[name] = now
+    end
     local c = base:Clone()
     c.Volume = def[2] * S.sfxVol
     c.PlaybackSpeed = def[3]
@@ -6445,6 +6528,133 @@ task.spawn(function()
     end
 end)
 
+--#region n3ds-audio
+-- Nintendo 3DS audio. Nothing is downloaded until the 3DS style is used for the first time, so people who never pick it pay nothing.
+--  * the sound effects are the SE_CTR_*.wav files in SOUND_SETS.n3ds
+--  * the music is the Home Menu theme as two files: the beginning plays once, then the loop file repeats. It only plays while the 3DS style
+--    is on, the music switch in Appearance is on and the window is showing; hiding the window pauses it and showing it carries on.
+UI.n3ds = { loading = false, done = false, musicReady = false, introDone = false, userScrollAt = 0 }
+do
+local N = UI.n3ds
+local SFX_URL = "https://file.garden/aRURJecPmmjLUziC/Sound%20Effects%20-%20HOME%20Menu%20-%203DS/"
+local MUSIC_URL = "https://file.garden/aRURJecPmmjLUziC/Nintendo%203DS%20OST/"
+local MUSIC_FILES = {
+    intro = "Nintendo 3DS System - Home Menu (beginning).ogg",
+    loop  = "Nintendo 3DS System - Home Menu (loop).ogg",
+}
+local MUSIC_GAIN = 0.7      -- the Music Volume slider (0 to 1) is multiplied by this
+
+local function mkMusic(name, looped)
+    local s = Instance.new("Sound")
+    s.Name = "n3ds_music_" .. name; s.Looped = looped; s.Volume = 0; s.Parent = sndHolder
+    return s
+end
+N.intro, N.loop = mkMusic("intro", false), mkMusic("loop", true)
+
+function N.refreshMusic()
+    if not N.musicReady then return end
+    local want = alive and S.style == "n3ds" and S.music and S.musicVol > 0 and UI.visible
+    local vol = S.musicVol * MUSIC_GAIN
+    N.intro.Volume = vol; N.loop.Volume = vol
+    if want then
+        if not N.introDone then
+            if not N.intro.IsPlaying then N.intro:Play() end      -- Play() carries on from where Pause() left it
+        elseif not N.loop.IsPlaying then
+            N.loop:Play()
+        end
+    else
+        if N.intro.IsPlaying then N.intro:Pause() end
+        if N.loop.IsPlaying then N.loop:Pause() end
+    end
+end
+
+N.intro.Ended:Connect(function()
+    if not alive then return end
+    N.introDone = true
+    N.refreshMusic()
+end)
+
+-- scroll sounds: a tick every so many pixels of scrolling and a thud at the top / bottom. Only wheel and touch scrolling count,
+-- so a page that resets its own scroll position (switching tabs) stays quiet.
+connect(UIS.InputChanged, function(i)
+    if i.UserInputType == Enum.UserInputType.MouseWheel or i.UserInputType == Enum.UserInputType.Touch then N.userScrollAt = os.clock() end
+end)
+function N.scrollSounds(sf)
+    if not sf then return end
+    local lastY, acc = sf.CanvasPosition.Y, 0
+    local atEnd = true
+    gconnect(sf:GetPropertyChangedSignal("CanvasPosition"), function()
+        local y = sf.CanvasPosition.Y
+        local moved = math.abs(y - lastY)
+        lastY = y
+        local maxY = math.max(sf.AbsoluteCanvasSize.Y - sf.AbsoluteWindowSize.Y, 0)
+        local nowEnd = maxY > 0 and (y <= 0.5 or y >= maxY - 0.5)
+        if os.clock() - N.userScrollAt > 0.4 then atEnd = nowEnd; acc = 0; return end
+        acc += moved
+        if acc >= 60 then acc = 0; ui("scroll") end
+        if nowEnd and not atEnd then ui("scrollEnd") end
+        atEnd = nowEnd
+    end)
+end
+
+local function download(url)
+    local req = env.request or env.http_request
+    if req then
+        local ok, r = pcall(req, { Url = url, Method = "GET" })
+        if ok and type(r) == "table" and type(r.Body) == "string" and #r.Body > 1000 then return r.Body end
+    end
+    local ok, body = pcall(function() return game:HttpGet(url) end)
+    if ok and type(body) == "string" and #body > 1000 then return body end
+    return nil
+end
+
+-- download url once into the cache folder (only if it starts with `magic`, so an error page is never kept), then turn it into an asset id
+local function cached(getAsset, url, cacheName, magic)
+    local path = SND_DIR .. "/" .. cacheName
+    if not fileExists(path) then
+        local body = download(url)
+        if body and body:sub(1, #magic) == magic then writeFile(path, body) end
+    end
+    if fileExists(path) then
+        local ok, id = pcall(getAsset, path)
+        if ok and id then return id end
+    end
+    return nil
+end
+
+function N.ensure()
+    if N.loading or N.done then return end
+    local getAsset = env.getcustomasset or env.getsynasset
+    if not (getAsset and writefile) then return end
+    N.loading = true
+    makeDir(SND_DIR)
+    local pending = 2
+    local function finished() pending -= 1; if pending <= 0 then N.done = true; N.loading = false end end
+    task.spawn(function()      -- sound effects
+        for name, d in pairs(SOUND_SETS.n3ds) do
+            if not alive then break end
+            local id = d[4] and cached(getAsset, SFX_URL .. d[4], "n3ds_" .. d[4], "RIFF")
+            if id and alive then
+                uiSnd.n3ds[name].SoundId = id
+                soundReady.n3ds[name] = true
+            end
+        end
+        finished()
+    end)
+    task.spawn(function()      -- music
+        local a = cached(getAsset, MUSIC_URL .. (MUSIC_FILES.intro:gsub(" ", "%%20")), "n3ds_home_intro.ogg", "OggS")
+        local b = cached(getAsset, MUSIC_URL .. (MUSIC_FILES.loop:gsub(" ", "%%20")), "n3ds_home_loop.ogg", "OggS")
+        if a and b and alive then
+            N.intro.SoundId = a; N.loop.SoundId = b
+            N.musicReady = true
+            N.refreshMusic()
+        end
+        finished()
+    end)
+end
+end
+--#endregion n3ds-audio
+
 --#endregion ui-sounds
 --#region widgets
 -- Widgets (shared by both skins, drawn from tokens)
@@ -6485,6 +6695,26 @@ local function Button(parent, text, size, style, cb, o)
         b.MouseLeave:Connect(function() tween(b, { BackgroundColor3 = C(238, 238, 238) }, 0.1) end)
         b.MouseButton1Down:Connect(function() tween(b, { BackgroundColor3 = C(190, 200, 210) }, 0.05) end)
         b.MouseButton1Up:Connect(function() tween(b, { BackgroundColor3 = WHITE }, 0.1) end)
+    elseif T.kind == "n3ds" then   -- 3DS button: pale rounded pill, blue highlight under the cursor, colored ones are glossy
+        local top, bot, edge, txtC = T.n.top, T.n.bot, T.n.edge, T.text
+        if style == "blue" or style == "yellow" or style == "orange" then
+            top, bot, edge, txtC = T.accent:Lerp(WHITE, 0.4), T.accent, T.accent:Lerp(BLACK, 0.3), WHITE
+        elseif style == "green" then top, bot, edge, txtC = C(160, 228, 140), C(58, 170, 70), C(34, 120, 46), WHITE
+        elseif style == "red" then top, bot, edge, txtC = C(255, 160, 148), C(218, 58, 54), C(148, 32, 30), WHITE end
+        local colored = style == "blue" or style == "yellow" or style == "orange" or style == "green" or style == "red"
+        b = New("TextButton", { Text = "", AutoButtonColor = false, BackgroundColor3 = WHITE, BorderSizePixel = 0,
+            Size = size, Position = o.pos or UDim2.new() }, parent)
+        corner(b, o.radius or 9)
+        local g = grad(b, top, bot, 90)
+        local st = stroke(b, edge, 2, 0)
+        lb = New("TextLabel", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Text = text, Font = T.F.bold,
+            TextSize = o.size or 15, TextColor3 = txtC, TextStrokeTransparency = colored and 0.6 or 1, TextStrokeColor3 = edge,
+            TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = o.align or AC }, b)
+        if o.pad then New("UIPadding", { PaddingLeft = UDim.new(0, o.pad), PaddingRight = UDim.new(0, o.padR or o.pad) }, lb) end
+        b.MouseEnter:Connect(function() ui("hover"); st.Color = colored and edge:Lerp(WHITE, 0.4) or T.accent; st.Thickness = 3 end)
+        b.MouseLeave:Connect(function() st.Color = edge; st.Thickness = 2; g.Color = ColorSequence.new(top, bot) end)
+        b.MouseButton1Down:Connect(function() g.Color = ColorSequence.new(bot, top) end)
+        b.MouseButton1Up:Connect(function() g.Color = ColorSequence.new(top, bot) end)
     elseif T.kind == "xp" then
         local top, bot = C(255, 255, 255), C(214, 208, 197)
         if style == "blue" then bot = T.accent:Lerp(WHITE, 0.55)
@@ -6527,20 +6757,24 @@ local function Input(parent, text, ph, commit, size)
     local aero = T.kind == "aero"
     local xp = T.kind == "xp"
     local dandy = T.kind == "dandy"
+    local n3 = T.kind == "n3ds"
     local tb = New("TextBox", {
         Text = text or "", PlaceholderText = ph or "", PlaceholderColor3 = T.dim, ClearTextOnFocus = false,
         Font = T.F.reg, TextSize = size or 15, TextColor3 = T.text,
-        BackgroundColor3 = dandy and C(30, 30, 34) or (aero and fieldBg() or WHITE), BackgroundTransparency = dandy and 0.05 or (xp and 0 or (aero and 0.12 or 0.88)),
+        BackgroundColor3 = dandy and C(30, 30, 34) or (aero and fieldBg() or WHITE), BackgroundTransparency = dandy and 0.05 or ((xp or n3) and 0 or (aero and 0.12 or 0.88)),
         BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), TextXAlignment = AL, ClipsDescendants = true,
     }, parent)
-    corner(tb, xp and 2 or (dandy and 6 or (aero and 7 or 5)))
-    local base = dandy and BLACK or (xp and C(127, 157, 185) or (aero and T.accent:Lerp(WHITE, 0.4) or WHITE))
-    local baseTr = dandy and 0 or (xp and 0 or (aero and 0.1 or 0.6))
-    local st = stroke(tb, base, dandy and 2 or 1, baseTr)
+    corner(tb, n3 and 8 or (xp and 2 or (dandy and 6 or (aero and 7 or 5))))
+    if n3 then tb.BackgroundColor3 = T.n.field end
+    local base = dandy and BLACK or (n3 and T.n.fieldEdge or (xp and C(127, 157, 185) or (aero and T.accent:Lerp(WHITE, 0.4) or WHITE)))
+    local baseTr = dandy and 0 or ((xp or n3) and 0 or (aero and 0.1 or 0.6))
+    local th0 = (dandy or n3) and 2 or 1
+    local st = stroke(tb, base, th0, baseTr)
     New("UIPadding", { PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }, tb)
     tb.Focused:Connect(function() ui("tick"); st.Color = T.accent; st.Thickness = 2; st.Transparency = 0 end)
+    tb:GetPropertyChangedSignal("Text"):Connect(function() if tb:IsFocused() then ui("typing") end end)   -- only the 3DS set has this sound
     tb.FocusLost:Connect(function(enter)
-        st.Color = base; st.Thickness = dandy and 2 or 1; st.Transparency = baseTr
+        st.Color = base; st.Thickness = th0; st.Transparency = baseTr
         if commit then commit(tb.Text, enter) end
     end)
     return tb
@@ -6549,12 +6783,21 @@ end
 local function ToggleW(holder, value, cb)
     local obj = { value = value and true or false }
     local aero = T.kind == "aero"
-    local g, knob, txt, chk1, chk2
+    local g, knob, txt, chk1, chk2, b3st
     local xp = T.kind == "xp"
     local dandy = T.kind == "dandy"
+    local n3 = T.kind == "n3ds"
     if dandy then   -- the game's  ◀ ON ▶  switch
         txt = New("TextLabel", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Font = T.F.bold, TextSize = 19, TextXAlignment = AR,
             TextStrokeTransparency = 0.3, TextStrokeColor3 = BLACK }, holder)
+    elseif n3 then   -- 3DS check button: rounded box that fills with the highlight color
+        local box = New("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(26, 26),
+            BackgroundColor3 = WHITE, BorderSizePixel = 0 }, holder)
+        corner(box, 8); b3st = stroke(box, T.n.edge, 2, 0); g = grad(box, T.n.top, T.n.bot, 90)
+        chk1 = New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(9, 16), Size = UDim2.fromOffset(4, 9),
+            Rotation = -45, BackgroundColor3 = WHITE, BorderSizePixel = 0 }, box)
+        chk2 = New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(16, 12), Size = UDim2.fromOffset(4, 16),
+            Rotation = 45, BackgroundColor3 = WHITE, BorderSizePixel = 0 }, box)
     elseif xp then   -- classic XP check box
         local box = New("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(15, 15),
             BackgroundColor3 = WHITE, BorderSizePixel = 0 }, holder)
@@ -6577,6 +6820,10 @@ local function ToggleW(holder, value, cb)
         if dandy then
             txt.Text = obj.value and "◀ ON ▶" or "◀ OFF ▶"
             txt.TextColor3 = obj.value and T.c.on or T.c.off
+        elseif n3 then
+            chk1.Visible = obj.value; chk2.Visible = obj.value
+            g.Color = obj.value and ColorSequence.new(T.accent:Lerp(WHITE, 0.4), T.accent) or ColorSequence.new(T.n.top, T.n.bot)
+            b3st.Color = obj.value and T.accent:Lerp(BLACK, 0.3) or T.n.edge
         elseif xp then
             chk1.Visible = obj.value; chk2.Visible = obj.value
         elseif aero then
@@ -6599,6 +6846,7 @@ local function Slider(parent, min, max, dec, init, cb, step, free)
     local aero = T.kind == "aero"
     local xp = T.kind == "xp"
     local dandy = T.kind == "dandy"
+    local n3 = T.kind == "n3ds"
     local f = New("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, parent)
     local boxW = 54
     local track = New("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5),
@@ -6611,10 +6859,14 @@ local function Slider(parent, min, max, dec, init, cb, step, free)
         track.BackgroundColor3 = C(26, 26, 28); track.BackgroundTransparency = 0; stroke(track, BLACK, 2, 0)
         track.Size = UDim2.new(1, -(30 + boxW + 8 + 26 + 4), 0, 10); track.Position = UDim2.new(0, 30, 0.5, 0)
     end
+    if n3 then   -- pale groove between the - and + buttons, like the 3DS volume slider
+        track.BackgroundColor3 = T.n.groove; track.BackgroundTransparency = 0; stroke(track, T.n.edge, 1.5, 0)
+        track.Size = UDim2.new(1, -(30 + boxW + 8 + 26 + 4), 0, 10); track.Position = UDim2.new(0, 30, 0.5, 0)
+    end
     local fill = New("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = WHITE, BorderSizePixel = 0 }, track)
     corner(fill, 4)
     if aero then grad(fill, T.accent:Lerp(WHITE, 0.55), T.accent, 90) else fill.BackgroundColor3 = dandy and T.fill or T.accent end
-    local ks = aero and 18 or 14
+    local ks = (aero or n3) and 18 or 14
     local knob = New("Frame", { Size = UDim2.fromOffset(ks, ks), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5),
         BackgroundColor3 = WHITE, BorderSizePixel = 0, ZIndex = 3 }, track)
     local kc = corner(knob, ks / 2)
@@ -6624,12 +6876,13 @@ local function Slider(parent, min, max, dec, init, cb, step, free)
     end
     if aero then stroke(knob, T.accent:Lerp(BLACK, 0.3), 1, 0); grad(knob, WHITE, T.accent:Lerp(WHITE, 0.7), 90) end
     if dandy then knob.BackgroundColor3 = C(236, 236, 236); stroke(knob, BLACK, 2, 0); grad(knob, WHITE, C(170, 170, 170), 90) end
+    if n3 then stroke(knob, T.accent, 2.5, 0); grad(knob, WHITE, C(222, 226, 232), 90) end
     local hit = New("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.new(0, -8, 0.5, -13),
         Size = UDim2.new(1, 16, 0, 26), ZIndex = 4 }, track)
     local boxHolder = New("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5),
         Size = UDim2.fromOffset(boxW, 24) }, f)
     local box, valLbl
-    if aero or xp or dandy or free then
+    if aero or xp or dandy or n3 or free then
         box = Input(boxHolder, "", "", nil, 14); box.TextXAlignment = AC
     else
         valLbl = New("TextLabel", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Font = T.F.semi, TextSize = 14,
@@ -6654,7 +6907,7 @@ local function Slider(parent, min, max, dec, init, cb, step, free)
         if step then v = math.floor(v / step + 0.5) * step end
         local m = 10 ^ rd
         v = math.floor(v * m + 0.5) / m
-        if v ~= val then val = v; render(); ui("tick"); if cb then cb(val) end end
+        if v ~= val then val = v; render(); ui((S.style == "n3ds" and (v <= min or v >= max)) and "edge" or "tick"); if cb then cb(val) end end
     end
     hit.InputBegan:Connect(function(i)
         if isPress(i) then setFromX(i.Position.X); activeDrag = function(p) setFromX(p.X) end end
@@ -6686,6 +6939,25 @@ local function Slider(parent, min, max, dec, init, cb, step, free)
         Button(f, "-", UDim2.fromOffset(26, 26), "orange", function() nudge(-1) end, { size = 22, radius = 6, pos = UDim2.new(0, 0, 0.5, -13) })
         Button(f, "+", UDim2.fromOffset(26, 26), "orange", function() nudge(1) end, { size = 20, radius = 6, pos = UDim2.new(1, -(boxW + 8 + 26), 0.5, -13) })
     end
+    if n3 then   -- - and + buttons (LINE_DEC / LINE_INC), with the "end of the line" sound when there is nowhere left to go
+        local inc = step or ((dec > 0) and 10 ^ -dec or 1)
+        local function nudge(dir)
+            local m = 10 ^ rd
+            local v = math.clamp(math.floor((val + dir * inc) * m + 0.5) / m, hmin, hmax)
+            if v ~= val then val = v; render(); ui(dir > 0 and "inc" or "dec"); if cb then cb(val) end else ui("edge") end
+        end
+        local function stepBtn(txt, dir, pos)
+            local sb = New("TextButton", { Text = txt, AutoButtonColor = false, Font = T.F.bold, TextSize = 18, TextColor3 = T.text,
+                BackgroundColor3 = WHITE, BorderSizePixel = 0, Size = UDim2.fromOffset(26, 26), Position = pos }, f)
+            corner(sb, 8); grad(sb, T.n.top, T.n.bot, 90)
+            local sst = stroke(sb, T.n.edge, 2, 0)
+            sb.MouseEnter:Connect(function() ui("hover"); sst.Color = T.accent end)
+            sb.MouseLeave:Connect(function() sst.Color = T.n.edge end)
+            sb.MouseButton1Click:Connect(function() nudge(dir) end)
+        end
+        stepBtn("-", -1, UDim2.new(0, 0, 0.5, -13))
+        stepBtn("+", 1, UDim2.new(1, -(boxW + 8 + 26), 0.5, -13))
+    end
     render()
     return obj
 end
@@ -6696,10 +6968,11 @@ local function openMenu(anchor, options, onPick)
     local sc = UIScaleObj.Scale
     local blocker = New("TextButton", { Name = "Menu", Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, Overlay)
     popup = blocker
-    blocker.MouseButton1Click:Connect(function() ui("close"); closePopup() end)
+    blocker.MouseButton1Click:Connect(function() ui(S.style == "n3ds" and "optionClose" or "close"); closePopup() end)
     local aero = T.kind == "aero"
     local xp = T.kind == "xp"
     local dandy = T.kind == "dandy"
+    local n3 = T.kind == "n3ds"
     local lh = 28
     local h = math.min(math.max(#options, 1) * lh + 8, 240)
     local rel = (anchor.AbsolutePosition - Win.AbsolutePosition) / sc
@@ -6711,17 +6984,18 @@ local function openMenu(anchor, options, onPick)
     local x = math.clamp(rel.X, 4, math.max(winW - w - 6, 4))
     local list = New("ScrollingFrame", {
         Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), Active = true,
-        BackgroundColor3 = xp and WHITE or (dandy and C(44, 44, 48)) or (aero and (T.dark and C(24, 40, 70) or C(238, 250, 255)) or C(10, 24, 62)),
-        BackgroundTransparency = (aero or xp or dandy) and 0 or 0.08, BorderSizePixel = 0, ScrollBarThickness = 5,
+        BackgroundColor3 = (n3 and T.n.menuBg) or (xp and WHITE) or (dandy and C(44, 44, 48)) or (aero and (T.dark and C(24, 40, 70) or C(238, 250, 255)) or C(10, 24, 62)),
+        BackgroundTransparency = (aero or xp or dandy or n3) and 0 or 0.08, BorderSizePixel = 0, ScrollBarThickness = 5,
         ScrollBarImageColor3 = T.accent, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
     }, blocker)
     if xp then corner(list, 2); stroke(list, C(130, 128, 120), 1, 0)
+    elseif n3 then corner(list, 12); stroke(list, T.accent, 2.5, 0)
     elseif dandy then corner(list, 8); stroke(list, BLACK, 3, 0)
     else corner(list, 8); stroke(list, aero and T.accent:Lerp(WHITE, 0.2) or WHITE, aero and 1.5 or 1, aero and 0 or 0.5) end
     New("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, list)
     New("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, list)
     for i, opt in ipairs(options) do
-        local it = New("TextButton", { Text = tostring(opt), Font = T.F.semi, TextSize = 14, TextColor3 = (aero or xp or dandy) and T.text or WHITE,
+        local it = New("TextButton", { Text = tostring(opt), Font = T.F.semi, TextSize = 14, TextColor3 = (aero or xp or dandy or n3) and T.text or WHITE,
             TextXAlignment = AL, BackgroundColor3 = T.accent, BackgroundTransparency = 1, BorderSizePixel = 0,
             Size = UDim2.new(1, 0, 0, lh), LayoutOrder = i, AutoButtonColor = false, TextTruncate = Enum.TextTruncate.AtEnd }, list)
         if aero and T.dark then it.TextColor3 = T.text end
@@ -6729,7 +7003,7 @@ local function openMenu(anchor, options, onPick)
         New("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 6) }, it)
         it.MouseEnter:Connect(function() ui("hover"); it.BackgroundTransparency = xp and 0 or 0.6; if xp then it.TextColor3 = WHITE end end)
         it.MouseLeave:Connect(function() it.BackgroundTransparency = 1; if xp then it.TextColor3 = T.text end end)
-        it.MouseButton1Click:Connect(function() ui("click"); closePopup(); onPick(opt) end)
+        it.MouseButton1Click:Connect(function() ui(S.style == "n3ds" and "optionClose" or "click"); closePopup(); onPick(opt) end)
     end
 end
 
@@ -6751,6 +7025,7 @@ local function openColorPicker(c)
     ui("option")
     local aero = T.kind == "aero"
     local xp = T.kind == "xp"
+    local edgeC = (T.kind == "n3ds") and T.n.swatchEdge or WHITE      -- outline of the swatches (white is invisible on a pale window)
     local cur = c.get()
     local mode = COLOR_MODES[cur] and cur or nil        -- Rainbow, Halloween or Christmas instead of one fixed color
     local base = mode and animColors[mode] or cur
@@ -6763,9 +7038,10 @@ local function openColorPicker(c)
     local cw = 330
     local outer = New("Frame", { Active = true, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
         Size = UDim2.fromOffset(cw, 300), BorderSizePixel = 0,
-        BackgroundColor3 = xp and T.c.face or (T.kind == "dandy" and C(58, 58, 62)) or (aero and (T.dark and C(22, 38, 68) or C(236, 249, 255)) or C(10, 24, 62)),
-        BackgroundTransparency = (aero or xp or T.kind == "dandy") and 0 or 0.05 }, blocker)
+        BackgroundColor3 = (T.kind == "n3ds" and T.n.pickerBg) or (xp and T.c.face) or (T.kind == "dandy" and C(58, 58, 62)) or (aero and (T.dark and C(22, 38, 68) or C(236, 249, 255)) or C(10, 24, 62)),
+        BackgroundTransparency = (aero or xp or T.kind == "dandy" or T.kind == "n3ds") and 0 or 0.05 }, blocker)
     if xp then corner(outer, 6); stroke(outer, T.c.title, 3, 0)
+    elseif T.kind == "n3ds" then corner(outer, 16); stroke(outer, T.accent, 3, 0)
     elseif T.kind == "dandy" then corner(outer, 14); stroke(outer, BLACK, 4, 0)
     else corner(outer, 14); stroke(outer, aero and T.accent:Lerp(WHITE, 0.2) or WHITE, aero and 2 or 1, aero and 0 or 0.4) end
     -- the card scrolls if the window is too short to show everything
@@ -6774,7 +7050,7 @@ local function openColorPicker(c)
 
     Label(card, c.text or "Color", UDim2.fromOffset(14, 10), UDim2.fromOffset(200, 24), { font = T.F.bold, size = 17 })
     local prev = New("Frame", { Position = UDim2.fromOffset(cw - 14 - 60, 10), Size = UDim2.fromOffset(60, 24), BackgroundColor3 = base, BorderSizePixel = 0 }, card)
-    corner(prev, 6); stroke(prev, WHITE, 1.5, 0.2)
+    corner(prev, 6); stroke(prev, edgeC, 1.5, 0.2)
 
     local hexBox
     local function paintSw(col)
@@ -6826,7 +7102,7 @@ local function openColorPicker(c)
             local col = C(g[2], g[3], g[4])
             local sw = New("TextButton", { Text = "", AutoButtonColor = false, BackgroundColor3 = col, BorderSizePixel = 0,
                 Position = UDim2.fromOffset(14 + k * (sz + gap), gy + r * (sz + gap)), Size = UDim2.fromOffset(sz, sz) }, card)
-            corner(sw, 6); stroke(sw, WHITE, 1, 0.3)
+            corner(sw, 6); stroke(sw, edgeC, 1, 0.3)
             sw.MouseEnter:Connect(function()
                 ui("hover"); nameLbl.Text = string.format("%s  (%d, %d, %d)", g[1], g[2], g[3], g[4])
             end)
@@ -6878,7 +7154,7 @@ end
 --#endregion widgets
 --#region row-builders
 -- Row builders (one per control type)
-local function padX() return (T.kind == "xmb" and 42) or (T.kind == "dandy" and 12) or 6 end
+local function padX() return (T.kind == "xmb" and 42) or ((T.kind == "dandy" or T.kind == "n3ds") and 12) or 6 end
 
 local function rowFor(parent, order, h)
     local row = New("TextButton", { Text = "", AutoButtonColor = false, BackgroundTransparency = 1, BorderSizePixel = 0,
@@ -6903,6 +7179,12 @@ local function rowFor(parent, order, h)
         grad(row, WHITE, C(150, 150, 150), 90)
         row.MouseEnter:Connect(function() ui("tick"); tween(row, { BackgroundColor3 = base:Lerp(T.accent, 0.22) }, 0.1) end)
         row.MouseLeave:Connect(function() tween(row, { BackgroundColor3 = base }, 0.1) end)
+    elseif T.kind == "n3ds" then   -- white rounded card, blue outline under the cursor
+        row.BackgroundColor3 = T.c.panel; row.BackgroundTransparency = 0
+        corner(row, 10)
+        local rs = stroke(row, T.n.cardEdge, 2, 0)
+        row.MouseEnter:Connect(function() ui("hover"); rs.Color = T.accent end)
+        row.MouseLeave:Connect(function() rs.Color = T.n.cardEdge end)
     elseif T.kind == "xp" then
         local hl = New("Frame", { BackgroundColor3 = T.accent, BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1) }, row)
         corner(hl, 2)
@@ -6954,7 +7236,7 @@ builders.color = function(parent, c, order)
         on = c.enable.get() and true or false
         local box = New("TextButton", { Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(22, 22), AnchorPoint = Vector2.new(0, 0.5),
             Position = UDim2.fromScale(0, 0.5), BackgroundColor3 = T.accent, BackgroundTransparency = on and 0 or 1, BorderSizePixel = 0 }, holder)
-        corner(box, 6); stroke(box, (T.kind == "aero" and T.accent:Lerp(BLACK, 0.3)) or (T.kind == "xp" and C(28, 81, 128)) or WHITE, 1.5, 0.2)
+        corner(box, 6); stroke(box, (T.kind == "aero" and T.accent:Lerp(BLACK, 0.3)) or (T.kind == "xp" and C(28, 81, 128)) or (T.kind == "n3ds" and T.n.swatchEdge) or WHITE, 1.5, 0.2)
         local dot = New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(8, 8),
             BackgroundColor3 = WHITE, BorderSizePixel = 0, Visible = on }, box)
         corner(dot, 4)
@@ -6967,7 +7249,7 @@ builders.color = function(parent, c, order)
     end
     local sw = New("TextButton", { Text = "", AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5),
         Size = UDim2.fromOffset(50, 22), BorderSizePixel = 0, BackgroundTransparency = on and 0 or 0.65 }, holder)
-    corner(sw, 6); stroke(sw, (T.kind == "dandy" and BLACK) or (T.kind == "xp" and C(28, 81, 128)) or WHITE, T.kind == "dandy" and 2.5 or 1.5, (T.kind == "xp" or T.kind == "dandy") and 0 or 0.2)
+    corner(sw, 6); stroke(sw, (T.kind == "dandy" and BLACK) or (T.kind == "xp" and C(28, 81, 128)) or (T.kind == "n3ds" and T.n.swatchEdge) or WHITE, T.kind == "dandy" and 2.5 or 1.5, (T.kind == "xp" or T.kind == "dandy") and 0 or 0.2)
     if T.kind == "aero" then gloss(sw, 6, 0.45, 0.92) end
     local cur = c.get()
     if COLOR_MODES[cur] then rainbowSw[sw] = cur; sw.BackgroundColor3 = animColors[cur] else sw.BackgroundColor3 = cur end
@@ -6983,7 +7265,7 @@ builders.dropdown = function(parent, c, order)
     btn = Button(holder, c.get(), UDim2.fromScale(1, 1), "glass", function()
         openMenu(btn, c.options(), function(o) c.set(o) end)
     end, { align = AL, pad = 9, padR = 22, size = 14 })
-    New("TextLabel", { BackgroundTransparency = 1, Text = "v", Font = T.F.bold, TextSize = 13, TextColor3 = (T.kind == "aero" and T.accent) or (T.kind == "xp" and C(77, 97, 133)) or WHITE,
+    New("TextLabel", { BackgroundTransparency = 1, Text = "v", Font = T.F.bold, TextSize = 13, TextColor3 = (T.kind == "aero" and T.accent) or (T.kind == "xp" and C(77, 97, 133)) or (T.kind == "n3ds" and T.text) or WHITE,
         Size = UDim2.new(0, 18, 1, 0), Position = UDim2.new(1, -20, 0, 0), ZIndex = 4 }, btn)
 end
 
@@ -7026,7 +7308,7 @@ builders.buttons = function(parent, c, order)
         local b, lb
         b, lb = Button(holder, it.label, UDim2.new(1 / n, -(6 * (n - 1)) / n, 1, 0), it.style or "glass", function()
             if it.confirm and not armed then
-                armed = true; lb.Text = "Sure?"
+                armed = true; lb.Text = "Sure?"; ui("dialog")
                 task.delay(3, function() if armed and lb.Parent then armed = false; lb.Text = it.label end end)
                 return
             end
@@ -7044,7 +7326,7 @@ builders.killbutton = function(parent, c, order)
     local _btn, lb
     _btn, lb = Button(row, c.label, UDim2.new(1, -16, 1, -10), "red", function()
         if not armed then
-            armed = true; lb.Text = c.armedLabel or "ARE YOU SURE? PRESS AGAIN"
+            armed = true; lb.Text = c.armedLabel or "ARE YOU SURE? PRESS AGAIN"; ui("dialog")
             toast(c.warn or "Press again within 3 seconds to confirm.", "err")
             task.delay(3, function() if armed and lb.Parent then armed = false; lb.Text = c.label end end)
             return
@@ -7123,7 +7405,7 @@ builders.preview = function(parent, c, order)
     local row = New("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, c.height or 250), LayoutOrder = order }, parent)
     local x = padX()
     local vpf = New("ViewportFrame", { Position = UDim2.fromOffset(x, 4), Size = UDim2.new(1, -(x + 8), 1, -8),
-        BackgroundColor3 = (kind == "xmb" and C(10, 24, 62)) or (kind == "xp" and C(236, 233, 216)) or (T.dark and (T.kind == "dandy" and C(30, 30, 34) or C(18, 34, 64)) or C(215, 240, 255)),
+        BackgroundColor3 = (kind == "n3ds" and T.n.previewBg) or (kind == "xmb" and C(10, 24, 62)) or (kind == "xp" and C(236, 233, 216)) or (T.dark and (T.kind == "dandy" and C(30, 30, 34) or C(18, 34, 64)) or C(215, 240, 255)),
         BackgroundTransparency = 0.15, BorderSizePixel = 0, Ambient = C(190, 190, 200), LightColor = WHITE,
         LightDirection = Vector3.new(-1, -1.5, -1), Active = true }, row)
     corner(vpf, 8); stroke(vpf, T.accent, 1, 0.3)
@@ -7395,7 +7677,7 @@ end
 local makePane, clearGui, loadSections   -- used by the skins, the library adapter and buildGui
 do
 local RAIL_W, PIN_W, PIN_MIN = 176, 300, 380                  -- rail width, pinned pane width, minimum width kept for the middle
-local SIDE_W = { dandy = 200, aero = 190, xmb = 190, xp = 190 }   -- how much of the window the skin's own tab column takes
+local SIDE_W = { dandy = 200, aero = 190, xmb = 190, xp = 190, n3ds = 192 }   -- how much of the window the skin's own tab column takes
 
 local function designW()
     local w = (Win and UIScaleObj) and (Win.AbsoluteSize.X / math.max(UIScaleObj.Scale, 0.1)) or 0
@@ -7459,10 +7741,15 @@ local function renderSection(parent, sec, order)
     New("UIListLayout", { Padding = UDim.new(0, kind == "dandy" and 5 or 2), SortOrder = Enum.SortOrder.LayoutOrder }, f)
     if sec.title then
         local head = Label(f, sec.title, UDim2.new(), UDim2.new(1, 0, 0, kind == "dandy" and 34 or 28), {
-            font = T.F.bold, size = (kind == "dandy" and 24) or (kind == "aero" and 19) or 15,
-            color = (kind == "dandy" and T.accent) or (kind == "xp" and T.c.title:Lerp(BLACK, 0.1)) or (kind == "xmb" and T.dim) or T.text })
+            font = T.F.bold, size = (kind == "dandy" and 24) or (kind == "aero" and 19) or (kind == "n3ds" and 18) or 15,
+            color = (kind == "dandy" and T.accent) or (kind == "n3ds" and T.n.head) or (kind == "xp" and T.c.title:Lerp(BLACK, 0.1)) or (kind == "xmb" and T.dim) or T.text })
         head.LayoutOrder = 0
         if kind == "dandy" then head.TextStrokeTransparency = 0; head.TextStrokeColor3 = BLACK; head.TextXAlignment = AL end
+        if kind == "n3ds" then   -- thin highlight line under the section title
+            local ul = New("Frame", { BackgroundColor3 = T.accent, BackgroundTransparency = 0.55, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1),
+                Position = UDim2.new(0, 0, 1, -1), Size = UDim2.new(1, -8, 0, 2) }, head)   -- head has left padding, so x = 0 here lines up with its text
+            corner(ul, 1)
+        end
         if kind ~= "aero" then New("UIPadding", { PaddingLeft = UDim.new(0, padX()) }, head) end
     end
     for i, c in ipairs(sec.controls) do
@@ -7631,7 +7918,8 @@ local statusToken = 0
 function toast(msg, kind)
     statusToken += 1
     local tok = statusToken
-    if kind == "ok" then ui("ok") elseif kind == "err" then ui("err") elseif kind == "ng" then ui("ng") end
+    if kind == "ok" then ui("ok") elseif kind == "err" then ui("err") elseif kind == "ng" then ui("ng")
+    elseif type(msg) == "string" and (msg:find("^Scanning") or msg:find("^Rescanning") or msg:find("^Reloading")) then ui("wait") end
     if StatusLbl then
         StatusLbl.Text = msg
         StatusLbl.TextColor3 = ((kind == "err" or kind == "ng") and errCol()) or (kind == "ok" and okCol()) or T.text
@@ -7678,6 +7966,7 @@ function DWAPI.load()
         local lib = fetchLib(API_URL)
         if type(lib) == "table" and lib.GetGameInfo then
             DWAPI.lib = lib; env.TonyScriptPalaceAPI = lib; DWAPI.state = "ready"
+            pcall(ui, "waitEnd")
         else
             DWAPI.state = env.DWAPIL_LOADED and "other" or "failed"   -- "other" = another script already loaded it and kept the table to itself
         end
@@ -8601,7 +8890,7 @@ end
 --#region page-appearance
 local buildAppearancePage
 do
-local STYLE_NAMES = { dandy = "Dandy's World", aero = "Frutiger Aero", xmb = "XMB / PlayStation", xp = "Windows XP Luna" }
+local STYLE_NAMES = { dandy = "Dandy's World", aero = "Frutiger Aero", xmb = "XMB / PlayStation", xp = "Windows XP Luna", n3ds = "Nintendo 3DS" }
 local STYLE_BY_NAME = {}
 for k, v in pairs(STYLE_NAMES) do STYLE_BY_NAME[v] = k end
 local STYLE_BLURB = {
@@ -8609,12 +8898,14 @@ local STYLE_BLURB = {
     aero = "Glossy glass, bubbles and soft gradients. Everything is lowercase, because it's relaxed like that.",
     xmb = "The PlayStation cross media bar: moving waves, Proper Case and PS3 sounds.",
     xp = "Windows XP Luna: blue title bar, task pane groups and the real XP sounds. Nostalgia included.",
+    n3ds = "Nintendo 3DS: opens on a HOME Menu with big app icons, then each one opens like the System Settings app. Light and dark presets, the 3DS sound effects and the Home Menu music. The sounds and music download the first time you pick it.",
 }
 local STYLE_DATA = {   -- skins that can be recolored
     dandy = { order = DANDY.order, presets = DANDY.presets, keys = DANDY.keys },
     aero  = { order = AERO_ORDER,  presets = AERO_PRESETS,  keys = AERO_KEYS },
     xmb   = { order = XMB_ORDER,   presets = XMB_PRESETS,   keys = XMB_KEYS },
     xp    = { order = XP_ORDER,    presets = XP_PRESETS,    keys = XP_KEYS },
+    n3ds  = { order = N3DS_ORDER,  presets = N3DS_PRESETS,  keys = N3DS_KEYS },
 }
 
 local function applyPreset(name)
@@ -8628,11 +8919,13 @@ end
 local function resetAppearance()
     S.scale, S.fullscreen, S.orb, S.pos, S.keybind, S.startHidden = 1, false, true, nil, "RightShift", false
     S.sounds, S.sfxVol = true, 1
+    S.music, S.musicVol = true, 0.5
     S.win = defaultWin()
     S.dandy = { preset = "Dandy's World", colors = copyT(DANDY.presets["Dandy's World"]) }
     S.aero = { preset = "Default", colors = copyT(AERO_PRESETS["Default"]) }
     S.xmb = { preset = "Classic Blue", colors = copyT(XMB_PRESETS["Classic Blue"]), speed = 1, alpha = 0.8 }
     S.xp = { preset = "Luna Blue", colors = copyT(XP_PRESETS["Luna Blue"]) }
+    S.n3ds = { preset = "Classic White", colors = copyT(N3DS_PRESETS["Classic White"]) }
     UI.orbPos = nil
     saveSettings(); buildGui()
     toast("Appearance reset to default.", "ok")
@@ -8651,7 +8944,7 @@ function buildAppearancePage()
                 local ns = STYLE_BY_NAME[o]
                 if ns and ns ~= S.style then
                     S.style = ns; saveSettings(); buildGui()
-                    if ns == "xmb" then uiWhenReady("gameboot") elseif ns == "xp" then uiWhenReady("boot") end
+                    if ns == "xmb" then uiWhenReady("gameboot") elseif ns == "xp" then uiWhenReady("boot") elseif ns == "n3ds" then UI.n3ds.ensure() end
                 end
             end },
         { t = "text", text = STYLE_BLURB[st] .. " Switching styles reloads the menu. The last one you used loads next time."},
@@ -8685,9 +8978,18 @@ function buildAppearancePage()
             set = function(v) S.sfxVol = v; dirty = true end },
         { t = "text", text = (st == "xmb" and "XMB brings the PS3 sound effects (downloaded once, then cached): OK, cancel, option menu, trophy, error and the boot sounds.")
             or (st == "xp" and "XP brings the real Windows sounds (downloaded once, then cached): menu click, start, restore, minimize, ding, error, critical stop and the startup jingle. Yes, that one.")
+            or (st == "n3ds" and "3DS brings the HOME Menu sound effects (downloaded once, then cached): taps, check buttons, folders, sliders, scrolling, window grab and drop, notices and the confirm and error sounds. The Home Menu music plays while the window is showing, and has its own switch and volume.")
             or (st == "aero" and "Aero has glassy clicks, pings and bubbles.")
             or "Dandy's World uses the game's own UI sounds: click, hover, toggle, tick, open and close."},
     } }
+
+    if st == "n3ds" then
+        local sc = secs[#secs].controls
+        table.insert(sc, 3, { t = "toggle", text = "Home Menu Music", get = function() return S.music end,
+            set = function(v) S.music = v; dirty = true; UI.n3ds.refreshMusic() end })
+        table.insert(sc, 4, { t = "slider", text = "Music Volume", min = 0, max = 1, dec = 2, get = function() return S.musicVol end,
+            set = function(v) S.musicVol = v; dirty = true; UI.n3ds.refreshMusic() end })
+    end
 
     local win = {
         { t = "keybind", text = "Show / Hide Key", get = function() return S.keybind end,
@@ -9515,7 +9817,7 @@ builders.pursuerpreview = function(parent, c, order)
     local row = New("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 250), LayoutOrder = order }, parent)
     local x = padX()
     local box = New("Frame", { Position = UDim2.fromOffset(x, 4), Size = UDim2.new(1, -(x + 8), 1, -8), BorderSizePixel = 0, ClipsDescendants = true,
-        BackgroundColor3 = (kind == "xmb" and C(10, 24, 62)) or (kind == "xp" and C(236, 233, 216)) or (T.dark and (T.kind == "dandy" and C(30, 30, 34) or C(18, 34, 64)) or C(215, 240, 255)) }, row)
+        BackgroundColor3 = (kind == "n3ds" and T.n.previewBg) or (kind == "xmb" and C(10, 24, 62)) or (kind == "xp" and C(236, 233, 216)) or (T.dark and (T.kind == "dandy" and C(30, 30, 34) or C(18, 34, 64)) or C(215, 240, 255)) }, row)
     corner(box, 8); stroke(box, T.accent, 1, 0.3)
     local floorFrac = 0.84
     New("Frame", { BackgroundColor3 = T.text, BackgroundTransparency = 0.65, BorderSizePixel = 0, Position = UDim2.fromScale(0, floorFrac), Size = UDim2.new(1, 0, 0, 2) }, box)
@@ -14213,6 +14515,7 @@ function Binds.notice(msg)
         BackgroundTransparency = 0.2, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 58),
         Size = UDim2.fromOffset(math.clamp(#msg * 9 + 36, 150, 560), 34), ZIndex = 5 }, g)
     corner(f, 8); stroke(f, T.accent, 2, 0)
+    ui("notice")
     Binds.flash = f
     task.delay(1.7, function() if Binds.flash == f then Binds.flash = nil end; if f.Parent then f:Destroy() end end)
 end
@@ -15516,6 +15819,7 @@ function UI.setVisible(v)
     ui(UI.visible and "open" or "close")
     if Win then Win.Visible = UI.visible end
     if Orb then Orb.Visible = (not UI.visible) and S.orb end
+    UI.n3ds.refreshMusic()      -- the 3DS music plays while the window is showing and pauses while it is hidden
 end
 
 function applyLayout()
@@ -15542,6 +15846,11 @@ end
 local function makeDraggable(handle)
     handle.InputBegan:Connect(function(i)
         if isPress(i) and not S.fullscreen then
+            ui("grab")
+            local dropped = false
+            i.Changed:Connect(function()
+                if not dropped and i.UserInputState == Enum.UserInputState.End then dropped = true; ui("release") end
+            end)
             local sp, wp = i.Position, Win.Position
             activeDrag = function(p)
                 local cam = Workspace.CurrentCamera
@@ -15560,7 +15869,7 @@ local function makeGrip()
         Position = UDim2.new(1, -4, 1, -4), Size = UDim2.fromOffset(22, 22), ZIndex = 10 }, Win)
     for r = 0, 2 do
         for k = 0, r do
-            local d = New("Frame", { BackgroundColor3 = (T.kind == "aero" and T.text) or (T.kind == "xp" and C(140, 140, 130)) or WHITE, BackgroundTransparency = 0.45, BorderSizePixel = 0,
+            local d = New("Frame", { BackgroundColor3 = (T.kind == "aero" and T.text) or (T.kind == "xp" and C(140, 140, 130)) or (T.kind == "n3ds" and T.n.edge) or WHITE, BackgroundTransparency = 0.45, BorderSizePixel = 0,
                 Size = UDim2.fromOffset(3, 3), Position = UDim2.fromOffset(16 - 5 * (r - k), 16 - 5 * k), ZIndex = 10 }, Grip)
             corner(d, 2)
         end
@@ -15594,10 +15903,12 @@ local function makeOrb()
         grad(Orb, T.accent:Lerp(WHITE, 0.55), T.accent, 90); stroke(Orb, WHITE, 2, 0.1); gloss(Orb, 23, 0.1, 0.8)
     elseif xp then   -- little green "Start" button
         grad(Orb, C(130, 215, 100), C(35, 130, 30), 90); stroke(Orb, WHITE, 2, 0.1); gloss(Orb, 23, 0.2, 0.85)
+    elseif T.kind == "n3ds" then   -- like the HOME button: pale, with a gray rim
+        grad(Orb, T.n.top, T.n.bot, 90); stroke(Orb, T.n.rim, 2.5, 0)
     else
         Orb.BackgroundColor3 = T.c.top; Orb.BackgroundTransparency = 0.15; stroke(Orb, WHITE, 2, 0.3)
     end
-    New("TextLabel", { BackgroundTransparency = 1, Text = "T", Font = T.F.bold, TextSize = 22, TextColor3 = WHITE,
+    New("TextLabel", { BackgroundTransparency = 1, Text = "T", Font = T.F.bold, TextSize = 22, TextColor3 = (T.kind == "n3ds") and T.accent or WHITE,
         TextStrokeTransparency = (aero or xp or T.kind == "dandy") and 0.5 or 1, Size = UDim2.fromScale(1, 1), ZIndex = 4 }, Orb)
     local moved = false
     Orb.MouseEnter:Connect(function() ui("hover") end)
@@ -16071,6 +16382,200 @@ local function buildXPChrome()
 end
 
 --#endregion skin-xp
+--#region skin-n3ds
+-- Skin: Nintendo 3DS. Opens on a HOME Menu: a status bar (wifi, clock, battery) on top, big app icons (the four top tabs) in the middle and a bottom bar
+-- with a HOME button. Opening an icon shows it like the System Settings app: a header with a round back button, the sub-tabs down the left and the
+-- controls on the right. Light and dark presets share the same code through the palette in T.n.
+local N3_ICON_COL = { gameplay = C(48, 160, 230), fun = C(245, 160, 40), configs = C(70, 190, 110), options = C(150, 156, 172) }
+
+local function buildN3DSChrome()
+    local c, n = T.c, T.n
+    local dark = T.dark
+    if UI.n3Home == nil then UI.n3Home = true end      -- kept across rebuilds, so changing a color doesn't throw you back to the HOME Menu
+    Win.BackgroundColor3 = c.bg; Win.ClipsDescendants = true
+    corner(Win, 18); stroke(Win, n.rim, 3, 0)
+    New("UIGradient", { Rotation = 90, Color = dark and ColorSequence.new(c.bg:Lerp(WHITE, 0.06), c.bg:Lerp(BLACK, 0.25))
+        or ColorSequence.new(c.bg:Lerp(WHITE, 0.4), c.bg:Lerp(BLACK, 0.07)) }, Win)
+    for i = 1, 4 do      -- faint diagonal bands, like the HOME Menu wallpaper
+        New("Frame", { BackgroundColor3 = WHITE, BackgroundTransparency = dark and 0.94 or 0.8, BorderSizePixel = 0, Rotation = 25,
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(i * 0.22 - 0.05, 0.5), Size = UDim2.new(0, 56, 2, 0) }, Win)
+    end
+
+    local function bar(parent, pos, size)      -- the rounded bars: status bar, header, bottom bar
+        local f = New("Frame", { BackgroundColor3 = WHITE, BorderSizePixel = 0, Position = pos, Size = size }, parent)
+        corner(f, 12); grad(f, c.panel, c.panel:Lerp(c.bg, 0.4), 90); stroke(f, n.cardEdge, 2, 0)
+        return f
+    end
+    local function roundBtn(parent, size, pos, anchor)      -- the small glassy round / rounded buttons
+        local b = New("TextButton", { Text = "", AutoButtonColor = false, BackgroundColor3 = WHITE, BorderSizePixel = 0, Size = size, Position = pos,
+            AnchorPoint = anchor or Vector2.new(0, 0), ZIndex = 5 }, parent)
+        local g = grad(b, n.top, n.bot, 90)
+        local st = stroke(b, n.edge, 2, 0)
+        b.MouseEnter:Connect(function() ui("hover"); st.Color = c.accent end)
+        b.MouseLeave:Connect(function() st.Color = n.edge; g.Color = ColorSequence.new(n.top, n.bot) end)
+        b.MouseButton1Down:Connect(function() g.Color = ColorSequence.new(n.bot, n.top) end)
+        b.MouseButton1Up:Connect(function() g.Color = ColorSequence.new(n.top, n.bot) end)
+        return b, st
+    end
+
+    -- status bar (also the handle to drag the window)
+    local Title = bar(Win, UDim2.fromOffset(8, 8), UDim2.new(1, -16, 0, 36))
+    Title.Name = "Title"
+    for i = 1, 4 do      -- wifi bars
+        local wb = New("Frame", { BackgroundColor3 = c.accent, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1),
+            Position = UDim2.fromOffset(14 + (i - 1) * 6, 26), Size = UDim2.fromOffset(4, 4 + i * 3), ZIndex = 4 }, Title)
+        corner(wb, 1)
+    end
+    New("TextLabel", { BackgroundTransparency = 1, Text = "Tony Script Palace", Font = F_N3DS.bold, TextSize = 20, TextColor3 = c.text, TextXAlignment = AL,
+        Position = UDim2.fromOffset(46, 0), Size = UDim2.fromOffset(190, 36), ZIndex = 4 }, Title)
+    New("TextLabel", { BackgroundTransparency = 1, Text = "for Dandy's World only", Font = F_N3DS.reg, TextSize = 14, TextColor3 = T.dim, TextXAlignment = AL,
+        TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(240, 0), Size = UDim2.new(1, -450, 1, 0), ZIndex = 4 }, Title)
+    local clock = New("TextLabel", { BackgroundTransparency = 1, Text = "", Font = F_N3DS.bold, TextSize = 17, TextColor3 = c.text, TextXAlignment = AR,
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -126, 0, 0), Size = UDim2.fromOffset(80, 36), ZIndex = 4 }, Title)
+    local function tickClock() clock.Text = (os.date("%I:%M"):gsub("^0", "")) end
+    tickClock()
+    local lastClk = 0
+    gconnect(RunService.Heartbeat, function()
+        local now = os.clock()
+        if now - lastClk < 1 or not Win.Visible then return end
+        lastClk = now; tickClock()
+    end)
+    local batt = New("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -94, 0.5, 0), Size = UDim2.fromOffset(26, 13), ZIndex = 4 }, Title)
+    corner(batt, 3); stroke(batt, n.edge, 2, 0)
+    for i = 0, 2 do
+        local seg = New("Frame", { BackgroundColor3 = C(88, 198, 100), BorderSizePixel = 0, Position = UDim2.fromOffset(3 + i * 7, 3), Size = UDim2.fromOffset(5, 7), ZIndex = 4 }, batt)
+        corner(seg, 1)
+    end
+    local nub = New("Frame", { BackgroundColor3 = n.edge, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -91, 0.5, 0), Size = UDim2.fromOffset(3, 6), ZIndex = 4 }, Title)
+    corner(nub, 1)
+
+    local function capBtn(xOff, txt, tint)
+        local top, bot, edge = n.top, n.bot, n.edge
+        if tint then top, bot, edge = tint:Lerp(WHITE, 0.45), tint, tint:Lerp(BLACK, 0.3) end
+        local b = New("TextButton", { Text = txt, AutoButtonColor = false, Font = F_N3DS.bold, TextSize = 18, TextColor3 = tint and WHITE or c.text,
+            BackgroundColor3 = WHITE, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, xOff, 0.5, 0),
+            Size = UDim2.fromOffset(32, 26), ZIndex = 5 }, Title)
+        corner(b, 9)
+        local g = grad(b, top, bot, 90)
+        local st = stroke(b, edge, 2, 0)
+        b.MouseEnter:Connect(function() ui("hover"); st.Color = tint and edge:Lerp(WHITE, 0.4) or c.accent end)
+        b.MouseLeave:Connect(function() st.Color = edge; g.Color = ColorSequence.new(top, bot) end)
+        b.MouseButton1Down:Connect(function() g.Color = ColorSequence.new(bot, top) end)
+        b.MouseButton1Up:Connect(function() g.Color = ColorSequence.new(top, bot) end)
+        return b
+    end
+    local hb = capBtn(-44, "-")
+    hb.MouseButton1Click:Connect(function() UI.setVisible(false) end)       -- setVisible plays the "return" sound itself
+    local xb = capBtn(-8, "x", C(222, 70, 62))
+    local armed = false
+    xb.MouseButton1Click:Connect(function()
+        if not armed then
+            armed = true; xb.Text = "?"; ui("dialog")
+            toast("Click again to delete the GUI.", "info")
+            task.delay(2.5, function() armed = false; if xb.Parent then xb.Text = "x" end end)
+            return
+        end
+        Destroy()
+    end)
+    makeDraggable(Title)
+
+    -- header (only while an app is open): round back button + the app's name
+    local HeaderBar = bar(Win, UDim2.fromOffset(8, 52), UDim2.new(1, -16, 0, 40))
+    HeaderBar.Name = "Header"
+    local back = roundBtn(HeaderBar, UDim2.fromOffset(32, 32), UDim2.fromOffset(6, 4))
+    corner(back, 16)
+    New("TextLabel", { BackgroundTransparency = 1, Text = "<", Font = F_N3DS.bold, TextSize = 22, TextColor3 = c.text, Size = UDim2.fromScale(1, 1), ZIndex = 6 }, back)
+    UI.sideTitle = Label(HeaderBar, UI.catName(), UDim2.fromOffset(52, 0), UDim2.new(1, -62, 1, 0), { font = F_N3DS.bold, size = 20, color = n.head })
+
+    -- side panel (the sub-tabs of the open app)
+    local Side = New("Frame", { BackgroundColor3 = c.panel, BorderSizePixel = 0, Position = UDim2.fromOffset(12, 100), Size = UDim2.new(0, 170, 1, -160) }, Win)
+    corner(Side, 14); stroke(Side, n.cardEdge, 2, 0)
+    UI.sideFrame = Side
+    local tabList = New("ScrollingFrame", { BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(8, 8),
+        Size = UDim2.new(1, -16, 1, -16), ScrollBarThickness = 4, ScrollBarImageColor3 = c.accent, CanvasSize = UDim2.new(), Active = true,
+        AutomaticCanvasSize = Enum.AutomaticSize.Y }, Side)
+    New("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, tabList)
+    local rebuildSubs = UI.makeSubList(tabList, function(list, tb, sel)
+        return (Button(list, tb.name, UDim2.new(1, -4, 0, 38), sel and "blue" or "glass", function() setTab(tb.id) end, { size = 16, align = AL, pad = 12 }))
+    end)
+    rebuildSubs()
+    UI.onTab = function()
+        rebuildSubs(); UI.applySide()
+        if UI.n3Home then Side.Visible = false end
+    end
+    UI.n3ds.scrollSounds(tabList)
+
+    -- content (wrapped into the rail + page + pinned pane layout by makePane)
+    Content = New("ScrollingFrame", { Name = "Content", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(192, 100),
+        Size = UDim2.new(1, -204, 1, -160), ScrollBarThickness = 6, ScrollBarImageColor3 = c.accent, CanvasSize = UDim2.new(), Active = true,
+        AutomaticCanvasSize = Enum.AutomaticSize.Y }, Win)
+    New("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, Content)
+    New("UIPadding", { PaddingRight = UDim.new(0, 8), PaddingLeft = UDim.new(0, 2) }, Content)
+
+    -- bottom bar: the status text and the HOME button
+    local Bottom = bar(Win, UDim2.new(0, 8, 1, -52), UDim2.new(1, -16, 0, 44))
+    Bottom.Name = "Bottom"
+    StatusLbl = Label(Bottom, statusDefault(), UDim2.fromOffset(16, 0), UDim2.new(1, -110, 1, 0), { size = 15, color = T.dim })
+    local home = roundBtn(Bottom, UDim2.fromOffset(38, 34), UDim2.new(1, -36, 0.5, 0), Vector2.new(1, 0.5))
+    corner(home, 12)
+    local roof = New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(19, 14), Size = UDim2.fromOffset(12, 12), Rotation = 45,
+        BackgroundColor3 = c.text, BorderSizePixel = 0, ZIndex = 6 }, home)
+    New("Frame", { Position = UDim2.fromOffset(11, 16), Size = UDim2.fromOffset(16, 11), BackgroundColor3 = c.text, BorderSizePixel = 0, ZIndex = 6 }, home)
+    New("Frame", { Position = UDim2.fromOffset(16, 19), Size = UDim2.fromOffset(6, 8), BackgroundColor3 = c.panel, BorderSizePixel = 0, ZIndex = 7 }, home)
+
+    -- the HOME Menu itself: one big icon per top tab
+    local HomeView = New("Frame", { Name = "HomeMenu", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 52), Size = UDim2.new(1, 0, 1, -112) }, Win)
+    New("UIGridLayout", { CellSize = UDim2.fromOffset(132, 164), CellPadding = UDim2.fromOffset(22, 16), SortOrder = Enum.SortOrder.LayoutOrder,
+        HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center }, HomeView)
+
+    local function applyMode()
+        local atHome = UI.n3Home
+        HomeView.Visible = atHome; HeaderBar.Visible = not atHome
+        if Host then Host.Visible = not atHome end
+        if atHome then Side.Visible = false else UI.applySide() end
+    end
+    UI.n3Apply = applyMode
+    local function goHome()
+        if UI.n3Home then return end
+        ui("optionClose"); UI.n3Home = true; applyMode()
+    end
+    back.MouseButton1Click:Connect(goHome)
+    home.MouseButton1Click:Connect(goHome)
+
+    for i, ct in ipairs(UI.cats) do
+        local col = N3_ICON_COL[ct.id] or c.accent
+        local cell = New("TextButton", { Text = "", AutoButtonColor = false, BackgroundTransparency = 1, LayoutOrder = i }, HomeView)
+        local icon = New("Frame", { BackgroundColor3 = WHITE, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 6),
+            Size = UDim2.fromOffset(112, 112) }, cell)
+        corner(icon, 24); grad(icon, col:Lerp(WHITE, 0.45), col, 90)
+        local ring = stroke(icon, ct.id == UI.curCat and c.accent or col:Lerp(BLACK, 0.35), ct.id == UI.curCat and 4 or 3, 0)
+        gloss(icon, 24, 0.25, 0.9)
+        local gh = New("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(64, 64), ZIndex = 4 }, icon)
+        drawIcon(gh, ct.icon)
+        for _, d in ipairs(gh:GetDescendants()) do if d:IsA("GuiObject") then d.ZIndex = 4 end end
+        local pill = New("Frame", { BackgroundColor3 = c.panel, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 130),
+            Size = UDim2.new(1, -8, 0, 28) }, cell)
+        corner(pill, 14); stroke(pill, n.cardEdge, 2, 0)
+        New("TextLabel", { BackgroundTransparency = 1, Text = ct.name, Font = F_N3DS.bold, TextSize = 16, TextColor3 = c.text, TextTruncate = Enum.TextTruncate.AtEnd,
+            Size = UDim2.fromScale(1, 1) }, pill)
+        cell.MouseEnter:Connect(function()
+            ui("hover"); tween(icon, { Size = UDim2.fromOffset(124, 124) }, 0.12); ring.Color = c.accent; ring.Thickness = 4
+        end)
+        cell.MouseLeave:Connect(function()
+            tween(icon, { Size = UDim2.fromOffset(112, 112) }, 0.12)
+            ring.Color = ct.id == UI.curCat and c.accent or col:Lerp(BLACK, 0.35); ring.Thickness = ct.id == UI.curCat and 4 or 3
+        end)
+        cell.MouseButton1Click:Connect(function()
+            ui("option")       -- OPEN_FOLDER
+            UI.n3Home = false
+            if UI.curCat ~= ct.id then UI.setCat(ct.id) end
+            applyMode()
+            if Content then Content.CanvasPosition = Vector2.zero end
+        end)
+    end
+end
+
+--#endregion skin-n3ds
 --#region build-gui
 -- Build / rebuild the whole GUI
 function buildGui()
@@ -16094,15 +16599,21 @@ function buildGui()
         Visible = UI.visible }, gui)
     UIScaleObj = New("UIScale", { Scale = 1 }, Win)
 
-    if T.kind == "dandy" then buildDandyChrome() elseif T.kind == "aero" then buildAeroChrome() elseif T.kind == "xp" then buildXPChrome() else buildXMBChrome() end
+    if T.kind == "dandy" then buildDandyChrome() elseif T.kind == "aero" then buildAeroChrome() elseif T.kind == "xp" then buildXPChrome()
+    elseif T.kind == "n3ds" then buildN3DSChrome() else buildXMBChrome() end
     makePane()
+    if T.kind == "n3ds" then      -- scroll sounds for the pages too (the side list got its own inside the skin)
+        pcall(UI.n3ds.scrollSounds, Content); pcall(UI.n3ds.scrollSounds, Rail); pcall(UI.n3ds.scrollSounds, PinPane)
+    end
     UI.applySide()
+    if T.kind == "n3ds" and UI.n3Apply then pcall(UI.n3Apply) end      -- HOME Menu or open app
     makeGrip()
     Overlay = New("Frame", { Name = "Overlay", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 100 }, Win)
     makeOrb()
     applyLayout()
     renderPage()
     pcall(UI.binds.rebuild)                 -- the on-screen buttons are drawn with the skin, so they are rebuilt with it
+    pcall(UI.n3ds.refreshMusic)             -- starts the 3DS music for that style, or pauses it when another style was picked
     local cont = Content
     task.defer(function() if cont and cont.Parent then cont.CanvasPosition = Vector2.new(0, keepY) end end)
 end
@@ -16187,6 +16698,7 @@ end
 buildGui()
 DWAPI.load()
 if S.style == "xmb" or S.style == "xp" then uiWhenReady("boot") end
+if S.style == "n3ds" then UI.n3ds.ensure(); uiWhenReady("popup") end      -- the "ready" notification plays once its 3DS sound is loaded
 toast("Tony Script Palace ready (Dandy's World only). Press " .. S.keybind .. " to hide or show.", "info")
 
 --#endregion boot
