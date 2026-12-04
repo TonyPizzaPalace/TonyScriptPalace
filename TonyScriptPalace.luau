@@ -295,6 +295,10 @@ local Cfg = {
         StarPillows = { Enabled = true, Fill = true, Mode = "All", Color = C(0, 0, 255), OtherDiff = false, OtherColor = C(255, 0, 255),
             ShowTwisted = true, TwistedColor = C(255, 0, 0) },
         Bookshelves = { Enabled = false, Fill = true, Color = C(128, 0, 255), Patterns = { "bookshel", "bookcase" } },
+        -- the beakers in a room's PacOrbs folder (the Laboratory): Beaker_IchorLow and Beaker_IchorHalf are Ichor Flasks, Beaker_Ambrosia is an Ambrosia Flask.
+        -- Mode: "All The Same" (Color), "Ichor And Ambrosia" (Ichor / Ambrosia), "All Three Separate" (Low / Half / Ambrosia). NearestOnly = only highlight the nearest MaxShown flasks (and only those within MaxDist studs, 0 = any distance); AmbrosiaAlways = Ambrosia flasks ignore that limit
+        Flasks     = { Enabled = true, Fill = true, Mode = "Ichor And Ambrosia", NearestOnly = true, MaxShown = 60, MaxDist = 0, AmbrosiaAlways = true, ShowLow = true, ShowHalf = true, ShowAmbrosia = true,
+            Color = C(128, 0, 255), Ichor = C(128, 0, 255), Ambrosia = C(255, 255, 0), Low = C(128, 0, 255), Half = C(255, 0, 170) },   -- purple Ichor, yellow Ambrosia (the same purple as the other purple ESP colors)
         Items      = { Enabled = true, Fill = true, PerItem = true, Color = C(255, 255, 255), Fallback = C(255, 255, 255), Colors = {}, Hidden = {},
             Shop = true, ShopMode = "Tapes", ShopColor = C(255, 215, 0), ShopAffordColor = C(0, 255, 0), ShopNoAffordColor = C(255, 0, 0), ShopAffordNormal = false, ShopAffordOnly = false },
             -- Shop = also the items for sale in the elevator's shop. ShopMode: "Normal" (like the same item in a room), "Custom" (one color, ShopColor), "Tapes" (by Cost against your SurvivalPoints)
@@ -309,6 +313,7 @@ for _, g in ipairs(ITEM_GROUPS) do
 end
 table.sort(KNOWN_ITEMS)
 ESP.Config = Cfg
+ESP.FlaskModes = { "All The Same", "Ichor And Ambrosia", "All Three Separate" }
 local function deepcopy(t)
     if type(t) ~= "table" then return t end
     local o = {}
@@ -375,6 +380,23 @@ do
             end
         end
         return bookCache.list
+    end
+
+    -- The flasks live in a folder named PacOrbs somewhere inside the room (Workspace.CurrentRoom.Laboratory2.PacOrbs, say), and only in some rooms,
+    -- so the folder is looked for now and then (cheap direct checks first, a full search at most every few seconds) and its children are read every refresh.
+    local flaskCache = { room = nil, folders = {}, last = 0 }
+    local function getFlaskFolders(room)
+        local now = os.clock()
+        if flaskCache.room == room and (now - flaskCache.last < (#flaskCache.folders > 0 and 6 or 3)) then return flaskCache.folders end
+        flaskCache.room, flaskCache.last, flaskCache.folders = room, now, {}
+        local direct = room:FindFirstChild("PacOrbs")
+        local fa = room:FindFirstChild("FreeArea")
+        direct = direct or (fa and fa:FindFirstChild("PacOrbs"))
+        if direct then flaskCache.folders[1] = direct; return flaskCache.folders end
+        for _, d in ipairs(room:GetDescendants()) do
+            if d.Name == "PacOrbs" and (d:IsA("Folder") or d:IsA("Model")) then flaskCache.folders[#flaskCache.folders + 1] = d end
+        end
+        return flaskCache.folders
     end
 
     -- returns color, isCompleted   (a completed machine counts as completed even if Connie did it)
@@ -607,6 +629,42 @@ do
             end
             if cats.Bookshelves.Enabled then
                 for _, b in ipairs(getBookshelves(room)) do add(b, cats.Bookshelves.Color, "Bookshelves") end
+            end
+            if cats.Flasks.Enabled then
+                local fk = cats.Flasks
+                local cam = Workspace.CurrentCamera
+                local camPos = cam and cam.CFrame.Position or Vector3.zero
+                local list = {}
+                for _, folder in ipairs(getFlaskFolders(room)) do
+                    for _, b in ipairs(folder:GetChildren()) do
+                        local n = b.Name
+                        local amb = n:find("^Beaker_Ambrosia") ~= nil
+                        local col
+                        if amb then
+                            if fk.ShowAmbrosia then col = fk.Mode == "All The Same" and fk.Color or fk.Ambrosia end
+                        elseif n:find("^Beaker_Ichor") then
+                            local half = n:find("Half", 1, true) ~= nil
+                            if (half and fk.ShowHalf) or (not half and fk.ShowLow) then
+                                if fk.Mode == "All The Same" then col = fk.Color
+                                elseif fk.Mode == "All Three Separate" then col = half and fk.Half or fk.Low
+                                else col = fk.Ichor end
+                            end
+                        end
+                        if col then list[#list + 1] = { inst = b, col = col, amb = amb, dist = (pivotPosition(b) - camPos).Magnitude } end
+                    end
+                end
+                table.sort(list, function(a, b) return a.dist < b.dist end)
+                local limit = fk.NearestOnly and math.max(0, math.floor(tonumber(fk.MaxShown) or 60)) or math.huge
+                local maxDist = fk.NearestOnly and (tonumber(fk.MaxDist) or 0) or 0       -- 0 = any distance
+                local shown = 0
+                for _, e in ipairs(list) do
+                    if e.amb and fk.AmbrosiaAlways and fk.NearestOnly then
+                        add(e.inst, e.col, "Flasks")                  -- rare, so it ignores the nearest limit if you want it to
+                    elseif shown < limit and (maxDist <= 0 or e.dist <= maxDist) then
+                        shown += 1
+                        add(e.inst, e.col, "Flasks")
+                    end
+                end
             end
             if cats.GigiStash.Enabled then
                 local f = room:FindFirstChild("Items")
@@ -886,6 +944,10 @@ do
             if it.Hidden.Gumballs ~= nil then it.Hidden.Gumball = it.Hidden.Gumballs; it.Hidden.Gumballs = nil end
             Cfg.MaxHighlights = math.clamp(tonumber(Cfg.MaxHighlights) or 128, 4, 255)
             Cfg.UpdateRate = math.clamp(tonumber(Cfg.UpdateRate) or 0.2, 0.05, 1)
+            local fk = Cfg.Categories.Flasks
+            if not table.find(ESP.FlaskModes, fk.Mode) then fk.Mode = "Ichor And Ambrosia" end
+            fk.MaxShown = math.clamp(tonumber(fk.MaxShown) or 60, 1, 300)
+            fk.MaxDist = math.clamp(tonumber(fk.MaxDist) or 0, 0, 1000)
             espDirty = true
         end,
     }
@@ -3114,7 +3176,7 @@ local Auto = {
     SwimmyRapid = false,        -- keep collecting coins non-stop, SwimmyRapidRate per second
     SwimmyRapidRate = 4,
     ChaseQuit = false,      -- Chase Safety: leave the machine the moment a Twisted is chasing you (even mid skill check)
-    Ability = { On = false, Custom = false, All = false, Spotted = false, Chasing = false, Strict = true, Status = "Off" },   -- Auto Ability. Custom = only when the chosen conditions are met (All = every one of them, otherwise any one)
+    Ability = { On = false, Custom = false, All = false, Spotted = false, Chasing = false, Status = "Off" },   -- Auto Ability. Custom = only when the chosen conditions are met (All = every one of them, otherwise any one)
     Inspire = { Auto = false, Instant = false, Speed = 3, Delay = 0 },   -- Brusha's paint minigame. Auto = swipe for you, Instant = skip it. Speed is in screen widths per second, Delay in seconds
     Status = "Idle",
 }
@@ -3520,63 +3582,14 @@ do
     end
 
     -- ---------------------------------------------------------- AUTO ABILITY
-    -- Uses your ability the moment it is ready (cooldown over), or only when the conditions you picked are met. It presses the ability the way the HUD
-    -- button does, so the game still applies its own rules (round only, no use while in the elevator, targeting, ...). Toggle abilities are left alone.
+    -- Uses your ability the moment it is ready (cooldown over), or only when the conditions you picked are met. Toggle abilities are left alone.
+    -- The press goes straight to the server, the way the game's own AbilityController sends it:
+    --     AbilityEvent:InvokeServer(Character, Character.PrimaryPart.CFrame, <target, or false for none>, nil)
+    -- (the CFrame is just where your Toon is standing right now, taken fresh on every press). The game's own button does the same call but then reads the server's
+    -- reply and, when it is {"CantUse", reason}, shows the red "can't use this" message and plays a sound. Here the reply only comes back to the script,
+    -- so nothing is shown; the Auto Ability readout says what the server answered instead.
     local HP
-    local aa = { last = 0, wait = 1, denied = 0, pending = nil, tgtT = 0, tgtWhy = nil }
-    local PPC, HIR, BA  -- the game's own press-prediction rules and heal rules, and Brusha's ability module (all read only)
-    -- The checks the game's own PressPredictor makes before a press goes out. They mirror what the server enforces, so they are the best "will this work right now"
-    -- the client has. Returns the reason it can't be used, or nil. What the client can NOT see: whether a target exists / line of sight / being in range of something.
-    -- The server alone decides those, so they are handled by noticing refusals (see below). The one exception is Brusha: her ability asks the game's own
-    -- FindNearestMachine (range 10, line of sight, machine not finished, not already painted), which is what the server asks too, so that is checked here.
-    local function whyNot(ch)
-        local Info = Workspace:FindFirstChild("Info")
-        local fa = Info and Info:FindFirstChild("FloorActive")
-        if not (fa and fa.Value == true) then return "the floor isn't active (elevator or between floors)" end
-        if LP:GetAttribute("DropMode") == true or ch:GetAttribute("DropMode") == true then return "drop mode is on" end
-        local stats = ch:FindFirstChild("Stats")
-        local inEl = stats and stats:FindFirstChild("InElevator")
-        if inEl and inEl.Value == true then return "you're in the elevator" end
-        local toon = ch:GetAttribute("ToonName")
-        if PPC == nil then PPC = try(require, ReplicatedStorage.Modules.Data.PressPredictionConfig) or false end
-        local cfg = PPC and type(toon) == "string" and type(PPC.Abilities) == "table" and PPC.Abilities[toon] or nil
-        if type(cfg) == "table" and type(cfg.checks) == "table" then
-            local dec = ch:FindFirstChild("Decoding")
-            for _, c in ipairs(cfg.checks) do
-                if c == "NotExtracting" then
-                    if not (dec and dec.Value == nil) then return "you're extracting, and this ability can't be used while you do" end
-                elseif c == "Extracting" then
-                    if not (dec and dec.Value ~= nil) then return "you need to be extracting" end
-                elseif c == "CanHeal" then
-                    local hum = ch:FindFirstChildOfClass("Humanoid")
-                    if not hum then return "no humanoid" end
-                    if HIR == nil then HIR = try(require, ReplicatedStorage.Modules.Gameplay.HealingItemRules) or false end
-                    if HIR and try(HIR.atOneHeart, ch) then return "you're at one heart" end
-                    if hum.Health >= hum.MaxHealth then return "you're at full health" end
-                elseif c == "StaminaNotFull" then
-                    local st = ch:FindFirstChild("Stats")
-                    local cur, mx = st and st:FindFirstChild("CurrentStamina"), st and st:FindFirstChild("Stamina")
-                    if cur and mx and cur.Value >= mx.Value then return "your stamina is already full" end
-                end
-            end
-        end
-        if toon == "Brusha" then            -- needs a machine in range and in sight (looked at 10 times a second at most)
-            local now = os.clock()
-            if now - aa.tgtT > 0.1 then
-                aa.tgtT, aa.tgtWhy = now, nil
-                if BA == nil then BA = try(require, ReplicatedStorage.Modules.Gameplay.BrushaAbility) or false end
-                if BA and BA.FindNearestMachine then
-                    local ok, machine, _, reason = pcall(BA.FindNearestMachine, ch)
-                    if ok and not machine then
-                        reason = type(reason) == "string" and reason or "Get closer to a Machine to use that Ability!"
-                        aa.tgtWhy = reason:gsub("!$", ""):gsub("^%u", string.lower)
-                    end
-                end
-            end
-            if aa.tgtWhy then return aa.tgtWhy end
-        end
-        return nil
-    end
+    local aa = { last = 0, busy = false }
     local function autoAbility()
         local A = Auto.Ability
         local now = os.clock()
@@ -3587,23 +3600,11 @@ do
         if not HP then HP = try(require, ReplicatedStorage.SharedUtils.HudPort) end
         local ab = HP and HP.get("Ability")
         if not ab then A.Status = "The ability button isn't ready yet"; return end
+        if aa.busy or now - aa.last < 1 then return end
         local left = tonumber(ab:get("cooldownRemaining")) or 0
-        -- Did the last press take? A cast starts the cooldown. If this ability has a cooldown and it still hasn't started, the server turned the press down
-        -- (no target, not in range, no line of sight, ...), so wait longer before the next try: 1s, 2.5s, 4s ... up to 8s. A cooldown that starts clears it.
-        if aa.pending and now - aa.pending >= 0.8 then
-            if left > 0.2 then aa.denied = 0
-            elseif (tonumber(ab:get("cooldownTotal")) or 0) > 0 then aa.denied += 1 end
-            aa.pending = nil
-        end
-        if now - aa.last < (A.Strict and math.min(1 + aa.denied * 1.5, 8) or 1) then return end
         if left > 0 or ab:get("cooldownLocked") == true or ab:get("elevatorDrop") == true then
             A.Status = left > 0 and string.format("Cooldown, %.0fs left", left) or "Can't be used right now"
             return
-        end
-        if A.Strict then
-            if ab:get("healLocked") == true then A.Status = "Waiting: heals are on their shared cooldown"; return end
-            local why = whyNot(ch)
-            if why then A.Status = "Waiting: " .. why; return end
         end
         if A.Custom then
             local w = chaseWatch()
@@ -3613,10 +3614,18 @@ do
             if picks == 0 then A.Status = "Ready, but no conditions are picked"; return end
             if not ((A.All and hits == picks) or (not A.All and hits > 0)) then A.Status = "Ready, waiting for the conditions"; return end
         end
-        aa.last = now
-        aa.pending = now
-        pcall(ab.fire, ab, "activated")
-        A.Status = aa.denied > 0 and string.format("Tried it (the game has refused it %d time%s in a row)", aa.denied, aa.denied == 1 and "" or "s") or "Used your ability"
+        local events = ReplicatedStorage:FindFirstChild("Events")
+        local ev = events and events:FindFirstChild("AbilityEvent")
+        local root = ch.PrimaryPart
+        if not (ev and root) then A.Status = "Couldn't find the ability remote or your character"; return end
+        aa.last, aa.busy = now, true
+        task.spawn(function()         -- InvokeServer waits for the server's answer, so it runs on its own thread
+            local ok, reply = pcall(ev.InvokeServer, ev, ch, root.CFrame, false, nil)
+            aa.busy = false
+            if not ok then A.Status = "The press failed to send"
+            elseif type(reply) == "table" and reply[1] == "CantUse" then A.Status = "The server refused it: " .. tostring(reply[2])
+            else A.Status = "Used your ability" end
+        end)
     end
 
     -- ---------------------------------------------------------- INSPIRE (Brusha)
@@ -3751,6 +3760,264 @@ do
         pcall(maintainWrap)
         pcall(maintainInspire)
         unhookSwim()
+    end
+end
+
+----------------------------------------------------------------------
+-- REVIVE  (the Reviver Machine in the elevator; you have to be alive, it can't be yourself, and one Ambrosia Heart is used up)
+-- This follows what the game's own Reprinter screen checks (read from the game's scripts):
+--   * you: not isDead, Humanoid Health above 0
+--   * hearts: a "ReviveHeart" item in your Inventory slots (or the SetAsideReviveHearts attribute above 0), OR hearts in the machine itself:
+--     your own CachedHearts_<UserId> plus SharedHearts, attributes on the ReviverPanel model
+--   * machine: the ReviverPanel must not be ReviverBusy (a revive is already playing)
+--   * target: isDead and not isRespawning and not RevivePending (that one is "Choosing"), or a Humanoid at 0 health
+-- then it fires the same thing the screen does: "ReviverReanimate", <the machine's Screen part>, <target UserId>.
+-- Manual: pick a player in the dropdown and press Revive Now. Auto: watches for dead players and revives them in priority order
+-- (the dropdown player first, then your priority list, then friends, then everyone, whichever of those you switched on).
+----------------------------------------------------------------------
+Auto.Revive = {
+    Auto = false,
+    SelectedName = "",        -- the Player Name picked in the dropdown (also the first priority for Auto Revive)
+    Priority = "",            -- comma separated usernames / display names, highest priority first
+    Friends = true,           -- after the priority list, revive your friends
+    Everyone = false,         -- after that, revive anybody
+    Cooldown = 4,             -- seconds between tries on the same dead player
+    MaxTries = 3,             -- tries per death before giving up on that player (resets when they come back to life or die again)
+    Status = "Off",
+}
+do
+    local R = Auto.Revive
+    local CS = game:GetService("CollectionService")
+    local SLOTS = { "Slot1", "Slot2", "Slot3", "Slot4" }
+    local friendCache = {}    -- [UserId] = true / false
+    local tries = {}          -- [UserId] = { n = tries so far, t = last try }
+
+    local function isDown(p)       -- dead / spectating (for the list and for Auto Revive to notice)
+        if p:GetAttribute("isDead") == true then return true end
+        local hum = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+        return hum ~= nil and hum.Health <= 0
+    end
+    local function revivable(p)    -- the same test the game's Reprinter screen uses for "can be reanimated"
+        if p:GetAttribute("isDead") == true then
+            if p:GetAttribute("isRespawning") == true then return false, "is already being reanimated" end
+            if p:GetAttribute("RevivePending") == true then return false, "is still choosing" end
+            return true
+        end
+        local hum = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health <= 0 then return true end
+        return false, "isn't dead"
+    end
+    local function iAmAlive()
+        if LP:GetAttribute("isDead") == true then return false end
+        local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+        return hum ~= nil and hum.Health > 0
+    end
+    local function findPlayer(name)
+        if type(name) ~= "string" or name == "" then return nil end
+        local p = Players:FindFirstChild(name)
+        if p and p:IsA("Player") then return p end
+        local l = name:lower()
+        for _, pl in ipairs(Players:GetPlayers()) do
+            if pl.Name:lower() == l or pl.DisplayName:lower() == l then return pl end
+        end
+    end
+    local function isFriend(p)     -- IsFriendsWith yields, so ask once in the background and remember
+        local c = friendCache[p.UserId]
+        if c ~= nil then return c end
+        friendCache[p.UserId] = false
+        task.spawn(function()
+            local ok, r = pcall(LP.IsFriendsWith, LP, p.UserId)
+            friendCache[p.UserId] = ok and r == true
+        end)
+        return false
+    end
+
+    -- ---------------------------------------------------------- the machine
+    local function myPos()
+        local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+        return hrp and hrp.Position
+    end
+    -- the Reviver Machine's screen nearest to you (like the game, which works the screen nearest to you). Elevator screens tagged
+    -- ReprinterScreenPart: the machine's own Screen sits in a part named ReviverMachine; the HeartCounter screens are not the machine.
+    local function findScreen()
+        local pos = myPos()
+        local best, bd
+        local function consider(s)
+            if s:IsA("BasePart") and s:IsDescendantOf(Workspace) then
+                local d = pos and (s.Position - pos).Magnitude or 0
+                if not bd or d < bd then best, bd = s, d end
+            end
+        end
+        for _, s in ipairs(CS:GetTagged("ReprinterScreenPart")) do
+            if s.Parent and s.Parent.Name == "ReviverMachine" then consider(s) end
+        end
+        if not best then      -- in case the tag is missing: Workspace.Elevators.<elevator>.Otherside.<panel>.ReviverMachine.Screen
+            local els = Workspace:FindFirstChild("Elevators")
+            if els then
+                for _, d in ipairs(els:GetDescendants()) do
+                    if d.Name == "ReviverMachine" then
+                        local s = d:FindFirstChild("Screen")
+                        if s then consider(s) end
+                    end
+                end
+            end
+        end
+        return best
+    end
+    local function panelFor(screen)      -- the ReviverPanel (it holds the heart counts and ReviverBusy) nearest to that screen
+        local best, bd
+        for _, p in ipairs(CS:GetTagged("ReviverPanel")) do
+            local pp = p:IsA("Model") and p:GetPivot().Position or (p:IsA("BasePart") and p.Position) or nil
+            if pp then
+                local d = screen and (pp - screen.Position).Magnitude or 0
+                if not bd or d < bd then best, bd = p, d end
+            end
+        end
+        return best
+    end
+
+    -- ---------------------------------------------------------- Ambrosia Hearts
+    local function poolKey() return "CachedHearts_" .. (LP.UserId < 0 and ("_" .. tostring(-LP.UserId)) or tostring(LP.UserId)) end
+    local function num(v) return (type(v) == "number" and v > 0) and v or 0 end
+    local function carried()
+        local n = num(LP:GetAttribute("SetAsideReviveHearts"))
+        local inv = LP.Character and LP.Character:FindFirstChild("Inventory")
+        if inv then
+            for _, s in ipairs(SLOTS) do
+                local v = inv:FindFirstChild(s)
+                if v and v:IsA("StringValue") and v.Value == "ReviveHeart" then n = n + 1 end
+            end
+        end
+        return n
+    end
+    local function pooled(panel)         -- your cached hearts in the machine plus the shared ones
+        if not panel then return 0 end
+        return num(panel:GetAttribute(poolKey())) + num(panel:GetAttribute("SharedHearts"))
+    end
+    function R.hearts()                  -- carried, in the machine, total
+        local c, p = carried(), pooled(panelFor(findScreen()))
+        return c, p, c + p
+    end
+    function R.heartText()
+        local c, p, t = R.hearts()
+        if t == 0 then return "None" end
+        return string.format("%d  (%d carried, %d in the Reviver)", t, c, p)
+    end
+
+    -- ---------------------------------------------------------- reviving
+    -- returns ok, message. A try is only counted once the remote has really been fired.
+    function R.revive(p)
+        if not p or not p.Parent then return false, "That player isn't in the server." end
+        if p == LP then return false, "You can't revive yourself." end
+        if not iAmAlive() then return false, "You have to be alive to revive someone." end
+        local ok, why = revivable(p)
+        if not ok then return false, p.DisplayName .. " " .. why .. "." end
+        local screen = findScreen()
+        if not screen then return false, "Couldn't find the Reviver Machine in the elevator." end
+        local panel = panelFor(screen)
+        if panel and panel:GetAttribute("ReviverBusy") == true then return false, "The Reviver Machine is busy with another revive." end
+        if carried() + pooled(panel) < 1 then return false, "No Ambrosia Heart: you carry none and the Reviver has none." end
+        local su = ReplicatedStorage:FindFirstChild("SharedUtils")
+        local nw = su and su:FindFirstChild("Network")
+        local net = nw and nw:FindFirstChild("RemoteEvent")
+        if not net then return false, "Couldn't find the game's network remote." end
+        if not pcall(net.FireServer, net, "ReviverReanimate", screen, p.UserId) then return false, "The revive request failed to send." end
+        local t = tries[p.UserId] or { n = 0, t = 0 }
+        t.n, t.t = t.n + 1, os.clock()
+        tries[p.UserId] = t
+        return true, "Asked the Reviver Machine to revive " .. p.DisplayName
+    end
+
+    function R.reviveSelected()
+        local p = findPlayer(R.SelectedName)
+        if not p then
+            toast(R.SelectedName == "" and "Pick a player to revive first." or (R.SelectedName .. " isn't in this server."), "ng")
+            return
+        end
+        local ok, msg = R.revive(p)
+        R.Status = msg
+        toast(msg, ok and "info" or "ng")
+    end
+
+    -- ---------------------------------------------------------- picking who (Auto Revive)
+    local function priorityList()
+        local out = {}
+        for n in tostring(R.Priority):gmatch("[^,;\n]+") do
+            n = trim(n):lower()
+            if n ~= "" then out[#out + 1] = n end
+        end
+        return out
+    end
+    local function rankOf(p)       -- lower = sooner, nil = not someone Auto Revive should touch
+        if R.SelectedName ~= "" and (p.Name:lower() == R.SelectedName:lower() or p.DisplayName:lower() == R.SelectedName:lower()) then return 0 end
+        for i, n in ipairs(priorityList()) do
+            if n == p.Name:lower() or n == p.DisplayName:lower() then return i end
+        end
+        if R.Friends and isFriend(p) then return 1000 end
+        if R.Everyone then return 2000 end
+        return nil
+    end
+
+    function R.step()
+        for uid in pairs(tries) do          -- forget anyone who is alive again (or left), so their next death gets fresh tries
+            local p = Players:GetPlayerByUserId(uid)
+            if not p or not isDown(p) then tries[uid] = nil end
+        end
+        local now = os.clock()
+        local best, bestRank
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LP and isDown(p) then
+                local r = rankOf(p)
+                local t = tries[p.UserId]
+                if r and (not t or (t.n < R.MaxTries and now - t.t >= R.Cooldown)) and (not bestRank or r < bestRank) then
+                    best, bestRank = p, r
+                end
+            end
+        end
+        if not best then
+            if R.Status:sub(1, 6) == "Asked " or R.Status:sub(1, 7) == "Waiting" or R.Status == "On" then
+                R.Status = "Waiting for someone to die"
+            end
+            return
+        end
+        local _, msg = R.revive(best)
+        R.Status = msg
+    end
+
+    task.spawn(function()
+        while alive do
+            task.wait(0.5)
+            if R.Auto then pcall(R.step) end
+        end
+    end)
+
+    -- ---------------------------------------------------------- dropdown helpers
+    function R.label(p)
+        local l = (p.DisplayName == p.Name) and p.Name or (p.DisplayName .. " (@" .. p.Name .. ")")
+        return isDown(p) and (l .. " - Dead") or l
+    end
+    R.map = {}
+    function R.options()           -- dead players first, then everyone else A to Z. Never lists you.
+        local ps = {}
+        for _, p in ipairs(Players:GetPlayers()) do if p ~= LP then ps[#ps + 1] = p end end
+        table.sort(ps, function(a, b)
+            local da, db = isDown(a), isDown(b)
+            if da ~= db then return da end
+            return a.DisplayName:lower() < b.DisplayName:lower()
+        end)
+        local list, map = { "(Nobody)" }, { ["(Nobody)"] = "" }
+        for _, p in ipairs(ps) do local l = R.label(p); list[#list + 1] = l; map[l] = p.Name end
+        R.map = map
+        return list
+    end
+    function R.selectedLabel()
+        if R.SelectedName == "" then return "(Nobody)" end
+        local p = findPlayer(R.SelectedName)
+        return p and R.label(p) or (R.SelectedName .. " (Not Here)")
+    end
+    function R.choose(label)
+        local n = R.map[label]
+        if n ~= nil then R.SelectedName = n end
     end
 end
 
@@ -7994,8 +8261,9 @@ local function pretty(n) return ITEM_LABELS[n] or (n:gsub("(%l)(%u)", "%1 %2")) 
 
 local function resetESPColors()
     local c, d = Cfg.Categories, DEF.Categories
-    for _, k in ipairs({ "Players", "Twisteds", "Ichorlings", "GlitterGlue", "Tendrils", "BlotHands", "RazzleVines", "IchorPuddles", "GigiStash", "Elevator", "Doors", "Bookshelves", "StarPillows", "AstroHallucinations" }) do c[k].Color = d[k].Color end
+    for _, k in ipairs({ "Players", "Twisteds", "Ichorlings", "GlitterGlue", "Tendrils", "BlotHands", "RazzleVines", "IchorPuddles", "GigiStash", "Elevator", "Doors", "Bookshelves", "StarPillows", "AstroHallucinations", "Flasks" }) do c[k].Color = d[k].Color end
     c.Elevator.FakeColor = d.Elevator.FakeColor
+    for _, k in ipairs({ "Ichor", "Ambrosia", "Low", "Half" }) do c.Flasks[k] = d.Flasks[k] end
     c.IchorPuddles.FinnColor = d.IchorPuddles.FinnColor
     c.Items.ShopColor, c.Items.ShopAffordColor, c.Items.ShopNoAffordColor = d.Items.ShopColor, d.Items.ShopAffordColor, d.Items.ShopNoAffordColor
     c.StarPillows.OtherColor = d.StarPillows.OtherColor
@@ -8203,6 +8471,34 @@ local function buildESPPage()
         tg("Different Color For Twisted Finn's Ichor Puddles", cats.IchorPuddles, "FinnDiff"), cl("Twisted Finn's Ichor Puddle Color", cats.IchorPuddles, "FinnColor", DEF.Categories.IchorPuddles),
         { t = "text", text = "Puddle Tops are the raised bits that sit on top of puddles. Turn them off to only mark the puddle itself. Twisted Finn's Ichor Puddles are the ones he makes himself. With the switch on they get their own color so you can tell them apart."},
     } }
+    local fk = cats.Flasks
+    local fkCtl = {
+        tg("Enabled", fk, "Enabled"), tg("Fill", fk, "Fill"),
+        { t = "dropdown", text = "Colors", get = function() return fk.Mode end, options = function() return ESP.FlaskModes end,
+            set = function(o) fk.Mode = o; espDirty = true; refreshPage() end },
+    }
+    if fk.Mode == "All The Same" then
+        fkCtl[#fkCtl + 1] = cl("Flask Color", fk, "Color", DEF.Categories.Flasks)
+    elseif fk.Mode == "All Three Separate" then
+        fkCtl[#fkCtl + 1] = cl("Low Ichor Flask Color", fk, "Low", DEF.Categories.Flasks)
+        fkCtl[#fkCtl + 1] = cl("Half Ichor Flask Color", fk, "Half", DEF.Categories.Flasks)
+        fkCtl[#fkCtl + 1] = cl("Ambrosia Flask Color", fk, "Ambrosia", DEF.Categories.Flasks)
+    else
+        fkCtl[#fkCtl + 1] = cl("Ichor Flask Color", fk, "Ichor", DEF.Categories.Flasks)
+        fkCtl[#fkCtl + 1] = cl("Ambrosia Flask Color", fk, "Ambrosia", DEF.Categories.Flasks)
+    end
+    fkCtl[#fkCtl + 1] = tg("Show Low Ichor Flasks", fk, "ShowLow")
+    fkCtl[#fkCtl + 1] = tg("Show Half Ichor Flasks", fk, "ShowHalf")
+    fkCtl[#fkCtl + 1] = tg("Show Ambrosia Flasks", fk, "ShowAmbrosia")
+    fkCtl[#fkCtl + 1] = { t = "toggle", text = "Only Highlight The Nearest Flasks", get = function() return fk.NearestOnly end,
+        set = function(v) fk.NearestOnly = v; espDirty = true; refreshPage() end }
+    if fk.NearestOnly then
+        fkCtl[#fkCtl + 1] = sl("How Many Nearest", fk, "MaxShown", 1, 300, 0)
+        fkCtl[#fkCtl + 1] = sl("Only Within (Studs, 0 = Any Distance)", fk, "MaxDist", 0, 500, 0)
+        fkCtl[#fkCtl + 1] = tg("Ambrosia Flasks Ignore This Limit", fk, "AmbrosiaAlways")
+    end
+    fkCtl[#fkCtl + 1] = { t = "text", text = "The flasks (beakers) in the Laboratory's PacOrbs. Ichor Flasks are Beaker_IchorLow and Beaker_IchorHalf, Ambrosia Flasks are Beaker_Ambrosia. Colors: All The Same uses one color for all three, Ichor And Ambrosia splits them into Ichor Flasks and Ambrosia Flasks, and All Three Separate gives Low, Half and Ambrosia their own colors. A Laboratory floor has hundreds of Ichor Flasks and they all share the Max Highlights limit with every other ESP, so Only Highlight The Nearest Flasks (on by default) keeps it to the closest ones: How Many Nearest caps the number, and Only Within also drops anything farther than that many studs. Ambrosia Flasks are rare, so by default they ignore that limit. Turn the option off to mark every flask (the shared Max Highlights limit then keeps only the closest ones overall)." }
+    secs[#secs + 1] = { title = "Ichor And Ambrosia Flasks", controls = fkCtl }
     return secs
 end
 
@@ -9072,6 +9368,22 @@ local function buildWorldPage()
             { t = "slider", text = "Fullbright Brightness", min = 0, max = 100, dec = 0, step = 1,
                 get = function() return SP.fullbrightLevel() end, set = function(v) SP.setFullbrightLevel(v) end },
         } },
+        { title = "Revive", controls = (function()
+            local R = Auto.Revive
+            return {
+                { t = "text", text = "Uses the Reviver Machine in the elevator to bring a dead Toon back. You have to be alive, it can't be yourself, and it needs one Ambrosia Heart: either one you're carrying or one already in the Reviver Machine (yours or the shared ones). Dead players are listed first in the dropdown." },
+                { t = "dropdown", text = "Player To Revive", get = function() return R.selectedLabel() end,
+                    options = function() return R.options() end,
+                    set = function(o) R.choose(o); refreshPage() end },
+                { t = "buttons", items = {
+                    { label = "Revive Now", fn = function() R.reviveSelected() end },
+                    { label = "Refresh List", fn = function() refreshPage() end },
+                } },
+                { t = "readout", text = "Ambrosia Hearts", get = function() return R.heartText() end },
+                { t = "readout", text = "Revive Status", get = function() return R.Status end },
+                { t = "text", text = "Want it done for you? Auto Revive (Automation tab) revives dead players automatically, starting with the player picked here." },
+            }
+        end)() },
         { title = "Game Info", controls = {
             { t = "text", text = "Live info from the Dandy's World API Library. It only has something to say during a run."},
             { t = "readout", text = "Floor", get = apiField(function(a) return a.GetGameInfo("floor") end) },
@@ -9200,8 +9512,7 @@ local function buildAutomationPage()
                 { t = "dropdown", text = "Use It", get = function() return A.Custom and "Only When Conditions Are Met" or "As Soon As It's Ready" end,
                     options = function() return { "As Soon As It's Ready", "Only When Conditions Are Met" } end,
                     set = function(o) A.Custom = (o == "Only When Conditions Are Met"); refreshPage() end },
-                { t = "toggle", text = "Only When The Game Allows It", get = function() return A.Strict end, set = function(v) A.Strict = v end },
-                { t = "text", text = "On: it only presses your ability when the checks the game itself makes are passed (floor active, not in drop mode, not extracting if your ability can't be used while extracting, heals not at one heart or full health, ...). It also won't fire while you're in the elevator, and for Brusha it checks that a machine is in range, in sight and not finished or already painted. For the other targeted abilities the game doesn't let the script see a target, so if the game turns a press down it waits longer before each retry, up to 8 seconds, instead of retrying every second. Off: it just tries once a second." },
+                { t = "text", text = "The press is sent straight to the server instead of through the game's ability button, so the game never shows its \"you can't use this right now\" message or plays its denied sound. If the server turns a press down, the readout below says why." },
             }
             if A.Custom then
                 ctl[#ctl + 1] = { t = "dropdown", text = "Conditions Needed", get = function() return A.All and "All Of The Ones I Pick" or "Any One Of The Ones I Pick" end,
@@ -9223,6 +9534,23 @@ local function buildAutomationPage()
             ctl[#ctl + 1] = { t = "slider", text = "Instant Inspire Delay (Seconds)", min = 0, max = 2, dec = 2, step = 0.05,
                 get = function() return I.Delay end, set = function(v) I.Delay = v end }
             return ctl
+        end)() },
+        { title = "Auto Revive", controls = (function()
+            local R = Auto.Revive
+            return {
+                { t = "text", text = "Watches for dead players and revives them for you, in this order: the player picked in World > Revive, then your priority list (first name = first), then your friends, then everyone, using whichever of those you turn on. If you leave all of them off, only the player picked above gets revived." },
+                { t = "toggle", text = "Auto Revive", get = function() return R.Auto end,
+                    set = function(v) R.Auto = v; R.Status = v and "On" or "Off" end },
+                { t = "input", text = "Priority List", placeholder = "username1, username2, ...", get = function() return R.Priority end,
+                    set = function(txt) R.Priority = tostring(txt or "") end },
+                { t = "toggle", text = "Then Revive Friends", get = function() return R.Friends end, set = function(v) R.Friends = v end },
+                { t = "toggle", text = "Then Revive Everyone Else", get = function() return R.Everyone end, set = function(v) R.Everyone = v end },
+                { t = "slider", text = "Retry Delay (Seconds)", min = 1, max = 10, dec = 0, step = 1,
+                    get = function() return R.Cooldown end, set = function(v) R.Cooldown = v end },
+                { t = "slider", text = "Tries Per Death", min = 1, max = 10, dec = 0, step = 1,
+                    get = function() return R.MaxTries end, set = function(v) R.MaxTries = v end },
+                { t = "readout", text = "Revive Status", get = function() return R.Status end },
+            }
         end)() },
         { title = "Status", controls = {
             { t = "readout", text = "Last Action", get = function() return Auto.Status end },
@@ -9248,7 +9576,8 @@ Features.world = {
 }
 
 Features.automation = {
-    serialize = function() return { Snap = Auto.Snap, TapRate = Auto.TapRate, InstantDelay = Auto.InstantDelay, Feedback = Auto.Feedback, InstantKinds = { default = Auto.InstantKinds.default, circle = Auto.InstantKinds.circle, treadmill = Auto.InstantKinds.treadmill }, SwimmyHide = Auto.SwimmyHide, SwimmyCoins = Auto.SwimmyCoins, SwimmyHideCoins = Auto.SwimmyHideCoins, SwimmyInstantCoins = Auto.SwimmyInstantCoins, SwimmyCoinEvery = Auto.SwimmyCoinEvery, SwimmyRapid = Auto.SwimmyRapid, SwimmyRapidRate = Auto.SwimmyRapidRate, InspireSpeed = Auto.Inspire.Speed, InspireDelay = Auto.Inspire.Delay } end,
+    serialize = function() return { Snap = Auto.Snap, TapRate = Auto.TapRate, InstantDelay = Auto.InstantDelay, Feedback = Auto.Feedback, InstantKinds = { default = Auto.InstantKinds.default, circle = Auto.InstantKinds.circle, treadmill = Auto.InstantKinds.treadmill }, SwimmyHide = Auto.SwimmyHide, SwimmyCoins = Auto.SwimmyCoins, SwimmyHideCoins = Auto.SwimmyHideCoins, SwimmyInstantCoins = Auto.SwimmyInstantCoins, SwimmyCoinEvery = Auto.SwimmyCoinEvery, SwimmyRapid = Auto.SwimmyRapid, SwimmyRapidRate = Auto.SwimmyRapidRate, InspireSpeed = Auto.Inspire.Speed, InspireDelay = Auto.Inspire.Delay,
+        Revive = { Selected = Auto.Revive.SelectedName, Priority = Auto.Revive.Priority, Friends = Auto.Revive.Friends, Everyone = Auto.Revive.Everyone, Cooldown = Auto.Revive.Cooldown, MaxTries = Auto.Revive.MaxTries } } end,
     apply = function(data)               -- the auto skill check switches are saved by the "switches" entry
         if type(data) ~= "table" then return end
         if type(data.Snap) == "boolean" then Auto.Snap = data.Snap end
@@ -9265,6 +9594,14 @@ Features.automation = {
         Auto.SwimmyRapidRate = math.clamp(tonumber(data.SwimmyRapidRate) or Auto.SwimmyRapidRate, 1, 30)
         Auto.Inspire.Speed = math.clamp(tonumber(data.InspireSpeed) or Auto.Inspire.Speed, 0.5, 6)
         Auto.Inspire.Delay = math.clamp(tonumber(data.InspireDelay) or Auto.Inspire.Delay, 0, 2)
+        if type(data.Revive) == "table" then
+            local R, d = Auto.Revive, data.Revive
+            if type(d.Selected) == "string" then R.SelectedName = d.Selected end
+            if type(d.Priority) == "string" then R.Priority = d.Priority end
+            for _, k in ipairs({ "Friends", "Everyone" }) do if type(d[k]) == "boolean" then R[k] = d[k] end end
+            R.Cooldown = math.clamp(tonumber(d.Cooldown) or R.Cooldown, 1, 10)
+            R.MaxTries = math.clamp(tonumber(d.MaxTries) or R.MaxTries, 1, 10)
+        end
     end,
 }
 
@@ -15665,8 +16002,8 @@ Features.switches = {
             HideDisplayNames = Fun.Names.HideDisplay, HideTitles = Fun.Names.HideTitle, HideUsernames = Fun.Names.HideUser, ToonNamesAboveHeads = Fun.Names.ToonUser,
             ToonChatColors = Fun.Names.ChatColor, ToonChatNames = Fun.Names.ChatName, DuplicatesBySkin = Fun.Names.DupSkin, DuplicatesByNumber = Fun.Names.DupNum,
             AutoAbility = Auto.Ability.On, AutoAbilityCustom = Auto.Ability.Custom, AutoAbilityAll = Auto.Ability.All,
-            AutoAbilitySpotted = Auto.Ability.Spotted, AutoAbilityChasing = Auto.Ability.Chasing, AutoAbilityStrict = Auto.Ability.Strict,
-            AutoInspire = Auto.Inspire.Auto, InstantInspire = Auto.Inspire.Instant,
+            AutoAbilitySpotted = Auto.Ability.Spotted, AutoAbilityChasing = Auto.Ability.Chasing,
+            AutoInspire = Auto.Inspire.Auto, InstantInspire = Auto.Inspire.Instant, AutoRevive = Auto.Revive.Auto,
             AntiAfk = Features.tele.AntiAfk, AutoTeleportElevator = Features.tele.AutoElevator, AutoTeleportFake = Features.tele.AutoFake,
             TeleportSafety = Features.tele.Safety.On,
         }
@@ -15693,6 +16030,7 @@ Features.switches = {
         if has("MoreSkillChecks") then Fun.Enabled = d.MoreSkillChecks; Fun.Status = d.MoreSkillChecks and "On" or "Off" end
         if has("Blotspeak") then Fun.Blot.Set(d.Blotspeak) end
         if has("ChaseQuit") then Auto.ChaseQuit = d.ChaseQuit == true end
+        if has("AutoRevive") then Auto.Revive.Auto = d.AutoRevive; Auto.Revive.Status = d.AutoRevive and "On" or "Off" end
         if has("Ctrllock") then Fun.Ctrl.Set(d.Ctrllock) end
         if has("ToonChatSounds") then Fun.TChat.SetSounds(d.ToonChatSounds) end
         if has("ToonChatRoleplay") then Fun.TChat.SetRP(d.ToonChatRoleplay) end
@@ -15701,7 +16039,7 @@ Features.switches = {
             ToonChatColors = "ChatColor", ToonChatNames = "ChatName", DuplicatesBySkin = "DupSkin", DuplicatesByNumber = "DupNum" }) do
             if has(k) then Fun.Names.Set(key, d[k]) end
         end
-        for k, key in pairs({ AutoAbility = "On", AutoAbilityCustom = "Custom", AutoAbilityAll = "All", AutoAbilitySpotted = "Spotted", AutoAbilityChasing = "Chasing", AutoAbilityStrict = "Strict" }) do
+        for k, key in pairs({ AutoAbility = "On", AutoAbilityCustom = "Custom", AutoAbilityAll = "All", AutoAbilitySpotted = "Spotted", AutoAbilityChasing = "Chasing" }) do
             if has(k) then Auto.Ability[key] = d[k] end
         end
         if has("AutoInspire") then Auto.Inspire.Auto = d.AutoInspire end
@@ -15746,6 +16084,7 @@ local ESP_GROUPS = {
     ["Twisted Blot's Hands"] = { g = "Hazards", r = "Blot's Hands" },
     ["Twisted Razzle & Dazzle's Vines"] = { g = "Hazards", r = "Razzle's Vines" },   -- the full name is 156px wide in some skins, the rail text area is 148px
     ["Ichor Puddles"] = { g = "Hazards" },
+    ["Ichor And Ambrosia Flasks"] = { g = "Items", r = "Flasks" },
     ["Twisted Astro's Hallucinations"] = { g = "Hazards", r = "Hallucinations" },   -- the full name is too wide for the rail
 }
 local SKILL_GROUPS = {
