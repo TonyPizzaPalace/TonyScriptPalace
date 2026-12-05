@@ -868,6 +868,7 @@ local Speed = {
     Enabled = false, Mode = "Additive", Step = "Units", Floor = 0, Limit = 0, Cap = false, Auto = true,
     Add = { WalkAll = 0, WalkOdd = 0, WalkEven = 0, RunAll = 0, RunOdd = 0, RunEven = 0 },   -- speed units
     Mul = { WalkAll = 0, WalkOdd = 0, WalkEven = 0, RunAll = 0, RunOdd = 0, RunEven = 0 },   -- percent
+    Gain = { On = false, Apply = "Run", Interval = 1, Infinite = false, MaxStacks = 7, Type = "Percent", Amount = 3, ResetOnStop = true },   -- Gaining Speed: every Interval seconds of moving adds one stack (Apply = Walk / Run / Both). Each stack adds Amount percent of the game's speed (Type Percent) or Amount speed units (Type Flat). MaxStacks is ignored when Infinite.
     Anim = { On = false, Ability = true, LocalOnly = false },   -- sync animation speed with stats (Ability = ability animations follow your speed while you move or decode; LocalOnly = only your own screen gets the changed speed, other players keep seeing the game's normal speed)
     Blackout = { Mode = "Off", Sound = true, Eyes = true, Lights = true, Bulbs = true },   -- fake blackout: Off / Every Floor / Always
 }
@@ -962,6 +963,12 @@ do
             if not STEP_SIZES[Speed.Step] then Speed.Step = "Units" end
             Speed.Floor = math.clamp(tonumber(Speed.Floor) or 0, 0, 100)
             Speed.Limit = math.clamp(tonumber(Speed.Limit) or 0, 0, 200)
+            local G = Speed.Gain
+            if G.Apply ~= "Walk" and G.Apply ~= "Run" and G.Apply ~= "Both" then G.Apply = "Run" end
+            if G.Type ~= "Percent" and G.Type ~= "Flat" then G.Type = "Percent" end
+            G.Interval = math.clamp(tonumber(G.Interval) or 1, 0.1, 30)
+            G.MaxStacks = math.clamp(math.floor(tonumber(G.MaxStacks) or 7), 1, 1000)
+            G.Amount = math.clamp(tonumber(G.Amount) or 3, 0, 500)
             Speed.Blackout.Mode = "Off"      -- the fake blackout has no switch in the UI any more, so an old config must not leave it running
         end,
     }
@@ -1737,14 +1744,26 @@ function Fun.activeCount() local n = 0; local now = os.clock(); for _, e in ipai
 --#endregion fun-settings
 --#region movement-engine
 -- Movement engine (reads the player's Stats folder, writes Humanoid.WalkSpeed)
-local SP = { last = nil, learned = {}, peak = {}, flag = nil, lastTrust = nil, onFlagUI = nil }
+local SP = { last = nil, learned = {}, peak = {}, flag = nil, lastTrust = nil, onFlagUI = nil, gain = { t = 0, stacks = 0, last = nil }, gainWas = false }
 do
     local RS = game:GetService("ReplicatedStorage")
     local statsCache, statsPath = nil, ""
     local floorCache, floorSrc, floorT = nil, nil, -10
     local RS_NAME = "TonyScriptPalaceSpeed"
 
-    local function hasSpeedStats(f) return f and (f:FindFirstChild("WalkSpeed") or f:FindFirstChild("RunSpeed")) end
+    -- Roleplay Mode has no WalkSpeed / RunSpeed / modifier stats at all (its Stats folder only holds HoldingSprint and Sprinting), and every
+    -- toon is the same speed there, so those numbers are filled in here: walk 16, run 25, every modifier 1.
+    local RP_PLACE_ID = 18984416148
+    local RP_BASE = { WalkSpeed = 16, RunSpeed = 25, SpeedModifier = 1, RunSpeedModifier = 1, DecodeSpeedModifier = 1 }
+    local function isRP() return game.PlaceId == RP_PLACE_ID end
+    local function rpStats(f)       -- true for a Roleplay Mode Stats folder (the real speed stats are missing)
+        return isRP() and not f:FindFirstChild("WalkSpeed") and not f:FindFirstChild("RunSpeed")
+    end
+    local function hasSpeedStats(f)
+        if not f then return false end
+        if f:FindFirstChild("WalkSpeed") or f:FindFirstChild("RunSpeed") then return true end
+        return isRP() and (f:FindFirstChild("Sprinting") ~= nil or f:FindFirstChild("HoldingSprint") ~= nil)
+    end
     local statsRetry = 0
     local function findStats()
         if statsCache and statsCache.Parent and hasSpeedStats(statsCache) then return statsCache end
@@ -1760,6 +1779,7 @@ do
             if hasSpeedStats(f) then
                 statsCache = f
                 statsPath = (f.Parent and f.Parent.Name or "?") .. "." .. f.Name
+                if rpStats(f) then statsPath = statsPath .. "  (Roleplay: walk 16, run 25)" end
                 return f
             end
         end
@@ -1818,6 +1838,7 @@ do
         local x = v and v:IsA("ValueBase") and v.Value
         if type(x) ~= "number" then x = f:GetAttribute(name) end
         if type(x) == "number" then return x end
+        if RP_BASE[name] ~= nil and rpStats(f) then return RP_BASE[name] end
         return default
     end
 
@@ -2196,6 +2217,12 @@ do
     local function animBase(ch, stats)     -- the toon's normal walk / run speed, read once per character
         if as.base and as.base.ch == ch then return as.base end
         local b = { ch = ch, info = "no TowerData module for this toon, using your WalkSpeed / RunSpeed stats" }
+        if rpStats(stats) then          -- Roleplay Mode: everyone walks at 16 and runs at 25, so that is what counts as normal animation speed
+            b.walk, b.run = RP_BASE.WalkSpeed, RP_BASE.RunSpeed
+            b.info = "Roleplay Mode: walk " .. b.walk .. ", run " .. b.run
+            as.base = b
+            return b
+        end
         local mod = toonModule(ch)
         local td = (RS:FindFirstChild("SharedData") and RS.SharedData:FindFirstChild("TowerData")) or RS:FindFirstChild("TowerData")
         local tm = td and mod and td:FindFirstChild(mod)
@@ -2379,6 +2406,36 @@ do
         end
         final = math.max(final, 0)
         if not Speed.Enabled then final = scSpeed end           -- speed modifier off: the game's speed plus the skill check effects only
+        -- GAINING SPEED: every Interval seconds you keep moving (in the state(s) it applies to) adds a stack. A stack is a percent of the game's
+        -- speed or flat units. It sits on top of the speed modifier and works with or without it, in the game and in Roleplay Mode.
+        local gainBonus = 0
+        do
+            local G, gs, gnow = Speed.Gain, SP.gain, os.clock()
+            local gdt = math.min(gnow - (gs.last or gnow), 0.1)
+            gs.last = gnow
+            if G.On then
+                local eligible = G.Apply == "Both" or G.Apply == (running and "Run" or "Walk")
+                local root = hum.RootPart
+                local gv = root and root.AssemblyLinearVelocity
+                local moving = hum.MoveDirection.Magnitude > 0.01 and gv ~= nil and Vector3.new(gv.X, 0, gv.Z).Magnitude > 1
+                if not eligible then gs.t = 0                          -- in a state it doesn't apply to: starts over
+                elseif moving then gs.t = gs.t + gdt
+                elseif G.ResetOnStop then gs.t = 0 end                 -- stopped: reset (or just pause when Reset When You Stop is off)
+                local stacks = math.floor(gs.t / math.max(G.Interval, 0.05))
+                if not G.Infinite then stacks = math.min(stacks, G.MaxStacks) end
+                gs.stacks = stacks
+                if eligible and stacks > 0 then
+                    gainBonus = (G.Type == "Flat") and (stacks * G.Amount) or (vanilla * stacks * G.Amount / 100)
+                end
+            else
+                gs.t, gs.stacks = 0, 0
+            end
+        end
+        if gainBonus ~= 0 then
+            final = math.max(final + gainBonus, 0)
+            scOn = true                                                -- treated like a skill check bonus: written even with the speed modifier off
+            SP.scOn = true
+        end
         -- Treadmill extraction (Animation Sync): the machine leaves you at 0 speed, so write your plain game speed (WalkSpeed x SpeedModifier,
         -- or the run version while you run) and pause every script bonus (speed modifier, skill check rewards) until you stop extracting.
         local onTm, tmSpeed, machRun = false, nil, false
@@ -2465,6 +2522,11 @@ do
             hum.WalkSpeed = vanilla                                -- skill check effect ended: the server will not resend the speed
         end
         SP.scWas = scOn and not Speed.Enabled
+        -- Gaining Speed just reset (you stopped or switched state): the server will not resend your speed, so put the game's own speed back
+        if SP.gainWas and gainBonus == 0 and not (Speed.Enabled or fake or scOn or onTm) and hum.WalkSpeed > 0.01 and vanilla > 0 then
+            hum.WalkSpeed = vanilla
+        end
+        SP.gainWas = gainBonus ~= 0
         pcall(animSync, ch, hum, stats, running)
         pcall(function()
             runAnim(ch, hum, fake, sprinting)
@@ -2480,6 +2542,7 @@ do
         SP.last = { ok = true, running = running, base = base, mod = mod, vanilla = vanilla, final = final, capped = capped,
             floor = floor, floorSrc = src, statsPath = statsPath, humSpeed = hum.WalkSpeed,
             limit = limit, limitSource = limitSource, trust = trust,
+            gainStacks = SP.gain.stacks, gainBonus = gainBonus,
             fake = fake, fatigued = fatigued, treadmill = onTm, stam = sc and sc.Value, stamMax = sm and sm.Value, autoRun = ar.state, autoStop = ar.stopV, autoResume = ar.resumeV }
     end
     pcall(function() RunService:UnbindFromRenderStep(RS_NAME) end)
@@ -7834,6 +7897,11 @@ UI.hints = {
     ["Speed/Mode"] = "Additive adds units, multiplicative multiplies. The note above has the details.",
     ["Manual Floor (0 = Auto)"] = "Pretend you're on this floor for the odd/even split. 0 figures it out itself.",
     ["Step"] = "How big each nudge on the speed sliders is.",
+    ["Gaining Speed"] = "The longer you keep moving, the faster you get. Works in matches and in Roleplay Mode.",
+    ["Applies To"] = "Gain speed while walking, while running, or both.",
+    ["Seconds Per Stack"] = "How many seconds of moving it takes to earn one stack.",
+    ["Infinite Stacks"] = "No stack limit. The speed keeps climbing until you stop.",
+    ["Reset When You Stop"] = "On: stopping resets your stacks. Off: they just pause until you move again.",
     ["Sync Animation Speed With Stats"] = "Walk, run and extraction animations match your speed. Idle is left alone.",
     ["Ability Animations Follow Speed"] = "Ability animations match your speed while you move, or your decode speed while you extract.",
     ["Local Only Animation Speed"] = "Only your screen gets the faster or slower animations. Other players keep seeing the game's normal animation speed, which avoids choppy extraction on their end. Off by default.",
@@ -9041,6 +9109,36 @@ local function buildMovementPage()
     end
     secs[#secs + 1] = group("Walk Speed", "Walk")
     secs[#secs + 1] = group("Run Speed", "Run")
+    do
+        local G = Speed.Gain
+        local pctType = G.Type == "Percent"
+        local gc = {
+            { t = "text", text = "Keep moving and you get faster. Every few seconds adds one stack, and each stack adds a percent of the game's speed or a flat number of speed units. Stopping (or switching to a state it doesn't apply to) resets it. It works with or without the speed modifier above, in a normal match and in Roleplay Mode, and your animations follow along if Animation Sync is on. Mind the anti-cheat: Infinite Stacks has no ceiling, so the speed limit settings still apply to it." },
+            { t = "toggle", text = "Gaining Speed", get = function() return G.On end,
+                set = function(v) G.On = v; if not v then SP.gain.t, SP.gain.stacks = 0, 0 end end },
+            { t = "dropdown", text = "Applies To", get = function() return G.Apply end,
+                options = function() return { "Walk", "Run", "Both" } end,
+                set = function(o) G.Apply = o; SP.gain.t = 0 end },
+            { t = "slider", text = "Seconds Per Stack", min = 0.1, max = 10, dec = 1, step = 0.1,
+                get = function() return G.Interval end, set = function(v) G.Interval = v end },
+            { t = "toggle", text = "Infinite Stacks", get = function() return G.Infinite end,
+                set = function(v) G.Infinite = v; refreshPage() end },
+        }
+        if not G.Infinite then
+            gc[#gc + 1] = { t = "slider", text = "Max Stacks", min = 1, max = 50, dec = 0, step = 1,
+                get = function() return math.min(G.MaxStacks, 50) end, set = function(v) G.MaxStacks = v end }
+        end
+        gc[#gc + 1] = { t = "dropdown", text = "Bonus Type", get = function() return G.Type end,
+            options = function() return { "Percent", "Flat" } end,
+            set = function(o) G.Type = o; G.Amount = math.min(G.Amount, o == "Percent" and 100 or 25); refreshPage() end }
+        gc[#gc + 1] = { t = "slider", text = pctType and "Bonus Per Stack (% Of Game Speed)" or "Bonus Per Stack (Speed Units)",
+            min = 0, max = pctType and 100 or 25, dec = 1, step = 0.5,
+            get = function() return math.min(G.Amount, pctType and 100 or 25) end, set = function(v) G.Amount = v end }
+        gc[#gc + 1] = { t = "toggle", text = "Reset When You Stop", get = function() return G.ResetOnStop end, set = function(v) G.ResetOnStop = v end }
+        gc[#gc + 1] = { t = "readout", text = "Stacks", get = function() return L(function(l) return tostring(l.gainStacks or 0) end) end }
+        gc[#gc + 1] = { t = "readout", text = "Speed Gained", get = function() return L(function(l) return "+" .. num(l.gainBonus or 0) end) end }
+        secs[#secs + 1] = { title = "Gaining Speed", controls = gc }
+    end
     if Features.tele then secs[#secs + 1] = Features.tele.jumpSection() end
     return secs
 end
