@@ -5,7 +5,7 @@
 
     Tabs
         Gameplay   ESP | Visualizers | Movement | Teleportation | World | Screen | Automation | Data Browser
-        Fun        Customizer | Sound | Skill Checks | Pursuer | Chat | Camera | Animations | Character
+        Fun        Customizer | Sound | Skill Checks | Pursuer | Chat | Camera | Animations | Character | Surprise Wheel
         Configs
         Options    Appearance | Keybinds
 
@@ -7591,9 +7591,12 @@ end
 builders.dropdown = function(parent, c, order)
     local row = rowFor(parent, order)
     local _, holder = layoutRow(row, c.text, true)
-    local btn
-    btn = Button(holder, c.get(), UDim2.fromScale(1, 1), "glass", function()
-        openMenu(btn, c.options(), function(o) c.set(o) end)
+    local btn, lbl
+    btn, lbl = Button(holder, tostring(c.get()), UDim2.fromScale(1, 1), "glass", function()
+        openMenu(btn, c.options(), function(o)
+            c.set(o)
+            if lbl and lbl.Parent then lbl.Text = tostring(c.get()) end      -- show the pick (a set() that rebuilds the page has already replaced this button)
+        end)
     end, { align = AL, pad = 9, padR = 22, size = 14 })
     New("TextLabel", { BackgroundTransparency = 1, Text = "v", Font = T.F.bold, TextSize = 13, TextColor3 = (T.kind == "aero" and T.accent) or (T.kind == "xp" and C(77, 97, 133)) or (T.kind == "n3ds" and T.text) or WHITE,
         Size = UDim2.new(0, 18, 1, 0), Position = UDim2.new(1, -20, 0, 0), ZIndex = 4 }, btn)
@@ -9659,6 +9662,11 @@ local function buildAutomationPage()
         for _, s in ipairs(Features.tele.automationSections()) do secs[#secs + 1] = s end
         secs[#secs + 1] = status
     end
+    if Features.autoitems then        -- Auto Use Items and Auto Heal, also just before Status
+        local status = table.remove(secs)
+        for _, s in ipairs(Features.autoitems.sections()) do secs[#secs + 1] = s end
+        secs[#secs + 1] = status
+    end
     return secs
 end
 
@@ -9704,6 +9712,1049 @@ Features.automation = {
 }
 
 --#endregion page-automation
+
+--#region autoitems
+----------------------------------------------------------------------
+-- AUTO USE ITEMS + AUTO HEAL   (Automation tab)
+-- Items are used with the same call the game's item buttons make (found with RemoteSpy):
+--     ReplicatedStorage.Events.ItemEvent:InvokeServer(Character, Character.Inventory.SlotN, nil)
+-- Auto Heal watches the Twisteds like Teleport Safety does (a distance in studs, or each Twisted's Kill Radius plus extra studs) and uses a Bandage or
+-- Health Kit when one gets too close. Twisteds that can't hurt you right now are skipped:
+--   lethal ones (MonsterData.Lethal), Dessa, Connie, Blot himself (his hands still count), Glisten / Gourdy until enraged (GlistenActivated / AngryAnimPlayed),
+--   Waxwell until Dessa lets him attack (SuppressChasingUntilActivated), Squirm until he grabs you (GrabbedBySquirm), and Rodger / Razzle & Dazzle / Astro
+--   until they are awake (Chasing, Attacking or BeamActive). Those last three are guesses from what a Twisted shows, so there are Always / Never lists.
+-- No new top-level locals (the main chunk is out of space), same as Features.tele.
+----------------------------------------------------------------------
+Features.autoitems = (function()
+    local A = {
+        Use  = { On = false, Delay = 0.35, KeepHeals = true, Black = {}, Preset = "None" },
+        Heal = { On = false, Mode = "Distance In Studs", Studs = 25, Extra = 12, When = "I'm Hurt", Priority = "Bandages First",
+                 Connie = true, ConnieStuds = 20, Always = "", Never = "" },
+    }
+    local MODES = { "Distance In Studs", "Twisted's Kill Radius" }
+    local WHENS = { "I'm Hurt", "I'm On One Heart" }
+    local PRIOS = { "Bandages First", "Health Kits First" }
+    local HEAL_ITEMS = { Bandage = true, HealthKit = true }
+    local use  = { status = "Off", kind = "info", last = 0, busy = false, fails = {} }
+    local heal = { status = "Off", kind = "info", cool = 0, busy = false, close = nil, notified = -100 }
+
+    local function myChar()
+        local ch = LP.Character
+        local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        if ch and hum and hrp and hum.Health > 0 then return ch, hum, hrp end
+    end
+    local function slotsOf(ch)          -- filled slots, in order
+        local out, inv = {}, ch:FindFirstChild("Inventory")
+        if not inv then return out end
+        for _, v in ipairs(inv:GetChildren()) do
+            if v:IsA("StringValue") and v.Name:match("^Slot%d+$") and v.Value ~= "" and v.Value ~= "None" then
+                out[#out + 1] = { name = v.Name, item = v.Value, value = v }
+            end
+        end
+        table.sort(out, function(a, b) return tonumber(a.name:match("%d+")) < tonumber(b.name:match("%d+")) end)
+        return out
+    end
+    local function useSlot(ch, s)       -- returns ok, reply
+        local evs = ReplicatedStorage:FindFirstChild("Events")
+        local ev = evs and evs:FindFirstChild("ItemEvent")
+        if not ev then return false, "no ItemEvent" end
+        return pcall(ev.InvokeServer, ev, ch, s.value, nil)
+    end
+    local PRESET_OPTS = { "Clear The Blacklist", "Healing Items", "Escape Items", "Ultra Rare Items", "Very Rare And Better", "Everything Except Tape" }
+    local itemCache
+    local function itemList()           -- { id, name, rarity } for every item the game has, A to Z
+        if itemCache and #itemCache.list > 0 and os.clock() - itemCache.at < 60 then return itemCache.list end
+        local list = {}
+        local im = ReplicatedStorage:FindFirstChild("ItemModules")
+        for _, m in ipairs(im and im:GetChildren() or {}) do
+            if m:IsA("ModuleScript") then
+                local ok, d = pcall(require, m)
+                d = (ok and type(d) == "table") and d or {}
+                list[#list + 1] = { id = m.Name, name = type(d.Name) == "string" and d.Name or m.Name, rarity = tostring(d.Rarity or ""):lower() }
+            end
+        end
+        table.sort(list, function(a, b) return a.name:lower() < b.name:lower() end)
+        itemCache = { at = os.clock(), list = list }
+        return list
+    end
+    local function itemName(id) for _, e in ipairs(itemList()) do if e.id == id then return e.name end end return id end
+    local function itemId(name) for _, e in ipairs(itemList()) do if e.name == name or e.id == name then return e.id end end end
+    local function applyPreset(p)
+        local set, list = {}, itemList()
+        if p == "Healing Items" then for _, id in ipairs({ "Bandage", "HealthKit", "ExtraHeart" }) do set[id] = true end
+        elseif p == "Escape Items" then for _, id in ipairs({ "EjectButton", "SmokeBomb" }) do set[id] = true end
+        elseif p == "Ultra Rare Items" then for _, e in ipairs(list) do if e.rarity == "ultrarare" then set[e.id] = true end end
+        elseif p == "Very Rare And Better" then for _, e in ipairs(list) do if e.rarity == "ultrarare" or e.rarity == "veryrare" then set[e.id] = true end end
+        elseif p == "Everything Except Tape" then for _, e in ipairs(list) do if e.id ~= "Tape" then set[e.id] = true end end
+        end
+        A.Use.Black = set
+        A.Use.Preset = p == "Clear The Blacklist" and "None" or p
+    end
+    local function blackNames()
+        local out = {}
+        for id in pairs(A.Use.Black) do out[#out + 1] = itemName(id) end
+        table.sort(out, function(a, b) return a:lower() < b:lower() end)
+        return out
+    end
+    local chargeCache = {}
+    local function hasCharges(item)     -- items with several uses stay in the slot after being used
+        if chargeCache[item] == nil then
+            local im = ReplicatedStorage:FindFirstChild("ItemModules")
+            local m = im and im:FindFirstChild(item)
+            local ok, d = false, nil
+            if m and m:IsA("ModuleScript") then ok, d = pcall(require, m) end
+            chargeCache[item] = (ok and type(d) == "table" and d.HasCharges == true) or false
+        end
+        return chargeCache[item]
+    end
+
+    -- ------------------------------------------------------------ Auto Use Items
+    local function useTick()
+        local U = A.Use
+        if not U.On then use.status, use.kind = "Off", "info"; return end
+        local ch = myChar()
+        if not ch then use.status, use.kind = "Waiting for you to have a character.", "info"; return end
+        local now = os.clock()
+        if use.busy or now - use.last < U.Delay then return end
+        for _, s in ipairs(slotsOf(ch)) do
+            local key = s.name .. s.item
+            local skip = s.item == "ReviveHeart" or U.Black[s.item] or (U.KeepHeals and A.Heal.On and HEAL_ITEMS[s.item]) or (use.fails[key] and now < use.fails[key])
+            if not skip then
+                use.busy, use.last = true, now
+                task.spawn(function()
+                    local ok = useSlot(ch, s)
+                    use.busy = false
+                    if not ok then
+                        use.fails[key] = os.clock() + 3
+                        use.status, use.kind = "Couldn't use " .. s.item .. " (" .. s.name .. ").", "warn"
+                        return
+                    end
+                    use.status, use.kind = "Used " .. s.item .. " (" .. s.name .. ")", "safe"
+                    if not hasCharges(s.item) then      -- still in the slot a moment later = the server turned it down, so leave it alone for a bit
+                        task.delay(0.7, function()
+                            if s.value.Parent and s.value.Value == s.item then use.fails[key] = os.clock() + 3 end
+                        end)
+                    end
+                end)
+                return
+            end
+        end
+        use.status, use.kind = "On. Nothing to use right now.", "info"
+    end
+
+    -- ------------------------------------------------------------ Twisteds
+    local function norm(s)
+        s = tostring(s or ""):lower():gsub("[%s'&%-_]", "")
+        s = s:gsub("^twisted", ""):gsub("monster$", "")
+        return s
+    end
+    local setCache = {}
+    local function setOf(key)           -- the Always / Never lists, as sets of normalised names
+        local src = A.Heal[key]
+        local e = setCache[key]
+        if not e or e.src ~= src then
+            e = { src = src, set = {} }
+            for n in tostring(src or ""):gmatch("[^,;\n]+") do e.set[norm(n)] = true end
+            setCache[key] = e
+        end
+        return e.set
+    end
+    local function val(m, n)            -- attribute first, then a value object of that name
+        local a = m:GetAttribute(n)
+        if a ~= nil then return a end
+        local v = m:FindFirstChild(n)
+        if v and v:IsA("ValueBase") then return v.Value end
+    end
+    local mdCache = {}
+    local function mdata(m)             -- ReplicatedStorage.MonsterData.<model name>
+        local e = mdCache[m.Name]
+        if not e or (not e.data and os.clock() - e.at > 5) then
+            local md = ReplicatedStorage:FindFirstChild("MonsterData")
+            local mod = md and md:FindFirstChild(m.Name)
+            local ok, t = false, nil
+            if mod and mod:IsA("ModuleScript") then ok, t = pcall(require, mod) end
+            e = { data = (ok and type(t) == "table") and t or false, at = os.clock() }
+            mdCache[m.Name] = e
+        end
+        return e.data or nil
+    end
+    local function rootOf(m) return m.PrimaryPart or m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true) end
+    local function whyIgnored(m, base, ch)      -- nil = this Twisted counts, otherwise the reason it doesn't
+        if setOf("Never")[base] then return "on your Never list" end
+        if setOf("Always")[base] then return nil end
+        if base:find("dessa", 1, true) then return "Dessa" end
+        local d = mdata(m)
+        if d and (d.Lethal == true or d.Rarity == "Lethal") then return "lethal" end
+        if base == "connie" then return "Connie is passive" end
+        if base == "blott" or base == "blot" then return "Blot himself is passive" end
+        if base == "squirm" then
+            local who = val(m, "GrabbedPlayer")
+            if ch:GetAttribute("GrabbedBySquirm") ~= nil or (who ~= nil and (who == LP.Name or who == LP.DisplayName)) then return nil end
+            return "hasn't grabbed you"
+        end
+        if base == "gourdy" then
+            if val(m, "AngryAnimPlayed") == true or (tonumber(val(m, "GourdyRagePercent")) or 0) >= 50 then return nil end
+            return "not enraged"
+        end
+        if base == "glisten" then
+            if val(m, "GlistenActivated") == true then return nil end
+            if val(m, "SuppressChasingUntilActivated") == true or val(m, "GlistenActivated") == false then return "not enraged" end
+            return nil
+        end
+        if base == "waxwell" then
+            if val(m, "SuppressChasingUntilActivated") == true then return "not attacking for Dessa" end
+            return nil
+        end
+        if base == "rodger" or base == "razzledazzle" or base == "astro" then
+            if val(m, "Chasing") == true or val(m, "Attacking") == true or val(m, "BeamActive") == true then return nil end
+            return base == "rodger" and "still in his capsule" or "asleep"
+        end
+        return nil
+    end
+    local handCache = {}
+    local function blotHands(room)      -- the visible Arm of each Blot hand (cached, the search is not cheap)
+        local e = handCache[room]
+        if not e or os.clock() - e.at > 1.5 then
+            e = { at = os.clock(), list = {} }
+            for _, z in ipairs(room:GetChildren()) do
+                if z.Name:find("^BlotHandZone") then
+                    for _, d in ipairs(z:GetDescendants()) do
+                        if d.Name == "Arm" and d:IsA("BasePart") and d.Parent and d.Parent.Name:find("^BlotHand") then e.list[#e.list + 1] = d end
+                    end
+                end
+            end
+            handCache[room] = e
+        end
+        return e.list
+    end
+
+    -- the thing closest to being "too close": { name, dist, limit }, and how far over the line it is (<= 0 means too close)
+    local function scan(ch, hrp)
+        local H = A.Heal
+        local best, bestOver
+        local function consider(name, d, limit)
+            local over = d - limit
+            if not bestOver or over < bestOver then bestOver = over; best = { name = name, dist = d, limit = limit } end
+        end
+        local cr = Workspace:FindFirstChild("CurrentRoom")
+        for _, room in ipairs(cr and cr:GetChildren() or {}) do
+            local mons = room:FindFirstChild("Monsters")
+            local blot
+            for _, m in ipairs(mons and mons:GetChildren() or {}) do
+                if m:IsA("Model") then
+                    local base = norm(m.Name)
+                    if base == "blott" then blot = m end
+                    if not whyIgnored(m, base, ch) then
+                        local r = rootOf(m)
+                        if r then
+                            local d = (r.Position - hrp.Position).Magnitude
+                            if base == "squirm" then d = 0 end      -- he is holding you
+                            local limit = H.Mode == MODES[1] and H.Studs or ((tonumber(mdata(m) and mdata(m).KillRadius) or 4) + H.Extra)
+                            consider((m.Name:gsub("Monster$", "")), d, limit)
+                        end
+                    end
+                end
+            end
+            if blot and not setOf("Never").blott then
+                local kr = tonumber(mdata(blot) and mdata(blot).KillRadius) or 4
+                local limit = H.Mode == MODES[1] and H.Studs or (kr + H.Extra)
+                for _, arm in ipairs(blotHands(room)) do
+                    local half = math.max(arm.Size.X, arm.Size.Y, arm.Size.Z) / 2
+                    consider("Blot's hand", math.max((arm.Position - hrp.Position).Magnitude - half, 0), limit)
+                end
+            end
+            if H.Connie then
+                local gens = room:FindFirstChild("Generators")
+                for _, g in ipairs(gens and gens:GetChildren() or {}) do
+                    local st = g:FindFirstChild("Stats")
+                    local cv = st and st:FindFirstChild("Connie")
+                    if cv and cv.Value == true then
+                        local p = g:IsA("Model") and g:GetPivot().Position or (g:IsA("BasePart") and g.Position) or nil
+                        if p then consider("a Connie Machine", (p - hrp.Position).Magnitude, H.ConnieStuds) end
+                    end
+                end
+            end
+        end
+        return best, bestOver
+    end
+
+    -- ------------------------------------------------------------ Auto Heal
+    local function healTick()
+        local H = A.Heal
+        if not H.On and UI.current ~= "automation" then heal.close = nil; return end      -- nothing to do and nobody is looking at the readout
+        local ch, hum, hrp = myChar()
+        if not ch then heal.close = nil; heal.status, heal.kind = H.On and "Waiting for you to have a character." or "Off", "info"; return end
+        local best, over = scan(ch, hrp)
+        heal.close = best
+        if not H.On then heal.status, heal.kind = "Off", "info"; return end
+        local hurt = hum.Health < hum.MaxHealth - 0.001
+        local total = hum.Health + math.max(tonumber(ch:GetAttribute("BonusHearts")) or 0, 0) + math.max(tonumber(ch:GetAttribute("ShieldHearts")) or 0, 0)
+        if not (best and over <= 0) then heal.status, heal.kind = "Watching. Nothing dangerous is close.", "safe"; return end
+        if not hurt then heal.status, heal.kind = best.name .. " is close, but you're at full health.", "safe"; return end
+        if H.When == WHENS[2] and total > 1.001 then heal.status, heal.kind = best.name .. " is close. Waiting until you're on one heart.", "safe"; return end
+        local now = os.clock()
+        if heal.busy or now < heal.cool then return end
+        local order = H.Priority == PRIOS[1] and { "Bandage", "HealthKit" } or { "HealthKit", "Bandage" }
+        local slots = slotsOf(ch)
+        for _, item in ipairs(order) do
+            for _, s in ipairs(slots) do
+                if s.item == item then
+                    heal.busy, heal.cool = true, now + 1.2
+                    task.spawn(function()
+                        local ok = useSlot(ch, s)
+                        heal.busy = false
+                        heal.status, heal.kind = ok and string.format("Used %s: %s was %.0f studs away.", item, best.name, best.dist) or ("Couldn't use " .. item .. "."), ok and "safe" or "warn"
+                    end)
+                    return
+                end
+            end
+        end
+        heal.status, heal.kind = best.name .. " is close, but you have no Bandage or Health Kit.", "warn"
+        if now - heal.notified > 20 then heal.notified = now; toast(best.name .. " is close and you have nothing to heal with.", "ng") end
+    end
+
+    local acc = 0
+    connect(RunService.Heartbeat, function(dt)
+        if not alive then return end
+        acc += dt
+        if acc < 0.1 then return end
+        acc = 0
+        pcall(useTick); pcall(healTick)
+    end)
+
+    function A.setUse(v) A.Use.On = v and true or false; use.status = A.Use.On and "On" or "Off" end
+    function A.setHeal(v) A.Heal.On = v and true or false; heal.cool = 0 end
+    function A.unload() A.Use.On = false; A.Heal.On = false end
+
+    function A.sections()
+        local U, H = A.Use, A.Heal
+        local heal_c = {
+            { t = "text", text = "Uses a Bandage or Health Kit the moment a Twisted gets too close. Distance In Studs uses one distance for every Twisted. Twisted's Kill Radius uses each Twisted's own kill radius plus the extra studs. Skipped: lethal Twisteds, Dessa, Connie, Blot himself (his hands still count), Glisten and Gourdy until they're enraged, Waxwell until he's attacking for Dessa, Squirm until he grabs you, and Rodger, Razzle & Dazzle and Astro until they're awake." },
+            { t = "toggle", text = "Auto Heal When A Twisted Is Too Close", get = function() return H.On end,
+                set = function(v) A.setHeal(v); toast(v and "Auto Heal is on." or "Auto Heal is off.", "info") end },
+            { t = "dropdown", text = "Heal Check", get = function() return H.Mode end, options = function() return MODES end, set = function(o) H.Mode = o; refreshPage() end },
+        }
+        if H.Mode == MODES[1] then
+            heal_c[#heal_c + 1] = { t = "slider", text = "Heal When A Twisted Is Within (Studs)", min = 3, max = 80, dec = 0, step = 1, get = function() return H.Studs end, set = function(v) H.Studs = v end }
+        else
+            heal_c[#heal_c + 1] = { t = "slider", text = "Extra Studs Beyond Heal Kill Radius", min = 0, max = 60, dec = 0, step = 1, get = function() return H.Extra end, set = function(v) H.Extra = v end }
+        end
+        for _, c in ipairs({
+            { t = "dropdown", text = "Heal When", get = function() return H.When end, options = function() return WHENS end, set = function(o) H.When = o end },
+            { t = "dropdown", text = "Use First", get = function() return H.Priority end, options = function() return PRIOS end, set = function(o) H.Priority = o end },
+            { t = "toggle", text = "Also Heal Near Connie Machines", get = function() return H.Connie end, set = function(v) H.Connie = v; refreshPage() end },
+        }) do heal_c[#heal_c + 1] = c end
+        if H.Connie then
+            heal_c[#heal_c + 1] = { t = "slider", text = "Connie Machine Distance (Studs)", min = 5, max = 60, dec = 0, step = 1, get = function() return H.ConnieStuds end, set = function(v) H.ConnieStuds = v end }
+        end
+        for _, c in ipairs({
+            { t = "input", text = "Always Count These Twisteds", placeholder = "e.g. Rodger, Astro", get = function() return H.Always end, set = function(t) H.Always = tostring(t or "") end },
+            { t = "input", text = "Never Count These Twisteds", placeholder = "e.g. Boxten, Shrimpo", get = function() return H.Never end, set = function(t) H.Never = tostring(t or "") end },
+            { t = "text", text = "Rodger, Razzle & Dazzle and Astro are told apart by their Chasing / Attacking state, which is a guess. If one of them gets missed (or wrongly skipped), put it on the Always or Never list. Hearts count your Heart bar plus any bonus and shield hearts." },
+            { t = "livetext", get = function() return heal.kind, heal.status end },
+            { t = "readout", text = "Closest To Triggering", get = function()
+                local b = heal.close
+                return b and string.format("%s, %.0f studs (limit %.0f)", b.name, b.dist, b.limit) or "Nothing counted"
+            end },
+        }) do heal_c[#heal_c + 1] = c end
+        return {
+            { title = "Auto Use Items", controls = {
+                { t = "text", text = "Uses whatever is in your inventory, one item after another, as soon as it can. Good for Tape farming, or just wasting items. Ambrosia Hearts are never used." },
+                { t = "toggle", text = "Auto Use Items", get = function() return U.On end, set = function(v) A.setUse(v) end },
+                { t = "slider", text = "Delay Between Uses (Seconds)", min = 0.1, max = 3, dec = 2, step = 0.05, get = function() return U.Delay end, set = function(v) U.Delay = v end },
+                { t = "toggle", text = "Keep Bandages And Health Kits While Auto Heal Is On", get = function() return U.KeepHeals end, set = function(v) U.KeepHeals = v end },
+                { t = "text", text = "Blacklisted items are never used by Auto Use Items. Pick a preset, or add and remove items one at a time. (Auto Heal still uses Bandages and Health Kits whatever the blacklist says.)" },
+                { t = "dropdown", text = "Blacklist Preset", get = function() return U.Preset end, options = function() return PRESET_OPTS end,
+                    set = function(o)
+                        applyPreset(o)
+                        if #itemList() == 0 then toast("The game's item list isn't available here.", "ng") end
+                        refreshPage()
+                    end },
+                { t = "dropdown", text = "Add To Blacklist", get = function() return "Choose an item..." end,
+                    options = function()
+                        local out = {}
+                        for _, e in ipairs(itemList()) do if not U.Black[e.id] then out[#out + 1] = e.name end end
+                        if #out == 0 then out[1] = "(nothing left to add)" end
+                        return out
+                    end,
+                    set = function(o)
+                        local id = itemId(o)
+                        if id then U.Black[id] = true; U.Preset = "Custom"; refreshPage() end
+                    end },
+                { t = "dropdown", text = "Remove From Blacklist", get = function() return "Choose an item..." end,
+                    options = function()
+                        local out = blackNames()
+                        if #out == 0 then out[1] = "(nothing blacklisted)" end
+                        return out
+                    end,
+                    set = function(o)
+                        local id = itemId(o)
+                        if id and U.Black[id] then U.Black[id] = nil; U.Preset = "Custom"; refreshPage() end
+                    end },
+                { t = "readout", text = "Blacklisted", get = function()
+                    local n = blackNames()
+                    if #n == 0 then return "Nothing" end
+                    local txt = table.concat(n, ", ")
+                    return #txt > 70 and (#n .. " items: " .. txt:sub(1, 64) .. "...") or txt
+                end },
+                { t = "livetext", get = function() return use.kind, use.status end },
+            } },
+            { title = "Auto Heal", controls = heal_c },
+        }
+    end
+
+    A.serialize = function()
+        local black = {}
+        for id in pairs(A.Use.Black) do black[#black + 1] = id end
+        table.sort(black)
+        return { UseDelay = A.Use.Delay, KeepHeals = A.Use.KeepHeals, Blacklist = black, BlacklistPreset = A.Use.Preset,
+            Heal = { Mode = A.Heal.Mode, Studs = A.Heal.Studs, Extra = A.Heal.Extra, When = A.Heal.When, Priority = A.Heal.Priority,
+                Connie = A.Heal.Connie, ConnieStuds = A.Heal.ConnieStuds, Always = A.Heal.Always, Never = A.Heal.Never } }
+    end
+    A.apply = function(d)
+        if type(d) ~= "table" then return end
+        A.Use.Delay = math.clamp(tonumber(d.UseDelay) or A.Use.Delay, 0.1, 3)
+        if type(d.KeepHeals) == "boolean" then A.Use.KeepHeals = d.KeepHeals end
+        if type(d.Blacklist) == "table" then
+            A.Use.Black = {}
+            for _, id in ipairs(d.Blacklist) do if type(id) == "string" then A.Use.Black[id] = true end end
+        end
+        if type(d.BlacklistPreset) == "string" then A.Use.Preset = d.BlacklistPreset end
+        local h = d.Heal
+        if type(h) ~= "table" then return end
+        local H = A.Heal
+        if table.find(MODES, h.Mode) then H.Mode = h.Mode end
+        if table.find(WHENS, h.When) then H.When = h.When end
+        if table.find(PRIOS, h.Priority) then H.Priority = h.Priority end
+        H.Studs = math.clamp(tonumber(h.Studs) or H.Studs, 3, 80)
+        H.Extra = math.clamp(tonumber(h.Extra) or H.Extra, 0, 60)
+        H.ConnieStuds = math.clamp(tonumber(h.ConnieStuds) or H.ConnieStuds, 5, 60)
+        if type(h.Connie) == "boolean" then H.Connie = h.Connie end
+        if type(h.Always) == "string" then H.Always = h.Always end
+        if type(h.Never) == "string" then H.Never = h.Never end
+    end
+    return A
+end)()
+UI.hints["Auto Use Items"] = "Uses every item in your inventory as fast as the delay allows. Good for Tape farming."
+UI.hints["Auto Heal When A Twisted Is Too Close"] = "Uses a Bandage or Health Kit when a Twisted that can hurt you gets too close."
+UI.hints["Blacklist Preset"] = "Fills the blacklist in one go."
+UI.hints["Heal When"] = "Heal while you're missing any heart, or only once you're down to your last heart."
+UI.hints["Use First"] = "Which healing item is used first when you have both."
+UI.hints["Also Heal Near Connie Machines"] = "Heals (when you're hurt) if you're close to a machine Connie has touched."
+
+--#endregion autoitems
+
+--#region page-wheel
+----------------------------------------------------------------------
+-- SURPRISE WHEEL (Fun tab): Gigi's "Surprise!" wheel, client side only. Nothing is sent to the server and nothing is won.
+-- It plays the game's own GigiWheelController (the same payload RemoteSpy showed: 16 Entries + a WinningIndex), then swaps the slice pictures for
+-- whatever you picked, since the controller only knows icons for entries that are in ReplicatedStorage.ItemModules.
+-- Weighted = the 16 slices are drawn with replacement by rarity (the game shows odds as repeated slices). Normal = 16 different entries.
+----------------------------------------------------------------------
+Features.wheel = (function()
+    local W = {
+        Source = "Items", Pool = "All", ToonPic = "Render", Mode = "Weighted", Display = "Images", Leave = "", Custom = "", Entries = 9, Black = {}, Presets = {},
+        Winner = "Random", WinnerName = "", SpinTime = 2, Turns = 3, Pulses = 3, Pop = 1.1, Sounds = true, Announce = true,
+        AutoOn = false, AutoEvery = 8, Music = true,
+    }
+    local SOURCES = { "Items", "Toons", "Twisteds", "Trinkets", "My Own List" }
+    local TOON_POOLS = { "All", "All Except Dev And Lethal Toons", "Only The Ones I Own" }
+    local TRINKET_POOLS = { "All", "Only The Ones I Own" }
+    local PICS = { "Render", "Icon" }
+    local MODES = { "Weighted", "Normal" }
+    local DISPLAYS = { "Images", "Names", "Images And Names" }
+    local WINNERS = { "Random", "A Specific Entry" }
+    local DEV_TOONS = { dandy = true, dyle = true, dioda = true, dessa = true }
+    local RARITY = { common = 8, uncommon = 5, rare = 3, veryrare = 1.5, ultrarare = 0.75, maincharacter = 2, lethal = 1, legendary = 1 }
+    local CFG_KEYS = { "SpinDuration", "SpinTurns", "CelebratePulses", "CelebrateScale", "ClickSound", "PulseSound" }
+    local st = { status = "Ready.", kind = "info", last = "None yet", spinning = false, orig = nil, built = nil, count = 0, nextAuto = 0 }
+    local getA = getcustomasset or getsynasset
+
+    local function lower(s) return tostring(s or ""):lower() end
+    local function norm(s)
+        s = lower(s):gsub("[%s'&%-_]", "")
+        s = s:gsub("^twisted", ""):gsub("monster$", "")
+        return s
+    end
+    local MUSIC_PATH = "Sounds.Toon.Gigi.Ability.Sound"      -- Gigi's TowerData: CustomAbilitySound = { Path = ..., Music = true }
+    local function startMusic()         -- the same two calls AbilityController makes when Gigi casts
+        if not W.Music then return end
+        local audio = try(function() return require(ReplicatedStorage.SharedUtils.Audio) end)
+        local snd = audio and try(function() return audio:PlayOne(MUSIC_PATH) end)
+        if typeof(snd) ~= "Instance" then st.musicFailed = true; return end
+        st.music = snd
+        local sgm = try(function() return require(ReplicatedStorage.Modules.Audio.SoundGroupManager) end)
+        if sgm and type(sgm.AssignMusicSound) == "function" then pcall(sgm.AssignMusicSound, snd) end
+    end
+    local function stopMusic()
+        local snd = st.music
+        st.music = nil
+        if snd then pcall(function() snd:Stop(); snd:Destroy() end) end
+    end
+    local function controller()
+        return try(function() return require(ReplicatedStorage.Modules.ClientUI.GigiWheelController) end)
+    end
+
+    -- ------------------------------------------------------------ what exists in the game
+    local cat
+    local function readFolder(folder)
+        local out = {}
+        for _, m in ipairs(folder and folder:GetChildren() or {}) do
+            if m:IsA("ModuleScript") then
+                local ok, d = pcall(require, m)
+                if ok and type(d) == "table" then out[#out + 1] = { id = m.Name, d = d } end
+            end
+        end
+        table.sort(out, function(a, b) return a.id:lower() < b.id:lower() end)
+        return out
+    end
+    local function catalog()
+        if cat and os.clock() - cat.at < 60 then return cat end
+        cat = { at = os.clock(), Items = {}, Toons = {}, Twisteds = {}, Trinkets = {} }
+        local function weight(d) return RARITY[lower(d.Rarity)] or 3 end
+        for _, e in ipairs(readFolder(ReplicatedStorage:FindFirstChild("ItemModules"))) do
+            cat.Items[#cat.Items + 1] = { id = e.id, key = e.id, name = tostring(e.d.Name or e.id), image = e.d.Icon, weight = weight(e.d),
+                rarity = lower(e.d.Rarity), floor = e.d.FloorItem == true }
+        end
+        local sd = ReplicatedStorage:FindFirstChild("SharedData")
+        for _, e in ipairs(readFolder(sd and sd:FindFirstChild("TowerData"))) do
+            cat.Toons[#cat.Toons + 1] = { id = e.id, key = "Toon:" .. e.id, name = tostring(e.d.Name or e.id), render = e.d.Render, icon = e.d.Icon,
+                weight = math.max(1, 5 - math.floor((tonumber(e.d.Cost) or 0) / 1000)) }       -- the pricier the Toon, the rarer
+        end
+        for _, e in ipairs(readFolder(ReplicatedStorage:FindFirstChild("MonsterData"))) do
+            cat.Twisteds[#cat.Twisteds + 1] = { id = e.id, key = "Twisted:" .. e.id, name = tostring(e.d.Name or e.id), image = e.d.Icon, weight = weight(e.d),
+                rarity = lower(e.d.Rarity), lethal = e.d.Lethal == true or lower(e.d.Rarity) == "lethal" }
+        end
+        for _, e in ipairs(readFolder(ReplicatedStorage:FindFirstChild("TrinketData"))) do
+            cat.Trinkets[#cat.Trinkets + 1] = { id = e.id, key = "Trinket:" .. e.id, name = tostring(e.d.Name or e.id), image = e.d.Icon, weight = weight(e.d), rarity = lower(e.d.Rarity) }
+        end
+        return cat
+    end
+    local function owned(folderName)
+        local pd = ReplicatedStorage:FindFirstChild("PlayerData")
+        local mine = pd and pd:FindFirstChild(tostring(LP.UserId))
+        local f = mine and mine:FindFirstChild(folderName)
+        if not f then return nil end
+        local set = {}
+        for _, c in ipairs(f:GetChildren()) do set[c.Name] = true end
+        return set
+    end
+    local function pic(e)
+        if e.render or e.icon then
+            local a, b = e.render, e.icon
+            if W.ToonPic == "Icon" then a, b = b, a end
+            return (a and a ~= "") and a or b
+        end
+        return e.image
+    end
+
+    -- ------------------------------------------------------------ My Own List:  Name | image | weight ; Name | image ; Name ; image
+    local function resolveImage(s)
+        s = trim(tostring(s or ""))
+        if s == "" then return nil end
+        if s:match("^%d+$") then return "rbxassetid://" .. s end
+        local l = s:lower()
+        if l:match("^rbxassetid://") or l:match("^rbxasset://") or l:match("^https?://www%.roblox%.com/asset") then return s end
+        if getA then
+            for _, p in ipairs({ s, ROOT_DIR .. "/" .. s }) do
+                local okf, ex = pcall(fileExists, p)
+                if okf and ex then
+                    local ok, r = pcall(getA, p)
+                    if ok and r then return r end
+                end
+            end
+        end
+    end
+    local function findByName(name)
+        local want = norm(name)
+        local c = catalog()
+        for _, group in ipairs({ "Items", "Toons", "Twisteds", "Trinkets" }) do
+            for _, e in ipairs(c[group]) do
+                if norm(e.id) == want or norm(e.name) == want then return e end
+            end
+        end
+    end
+    local function parseCustom()
+        local list = {}
+        for line in tostring(W.Custom):gmatch("[^;\n]+") do
+            local parts = {}
+            for p in (line .. "|"):gmatch("([^|]*)|") do parts[#parts + 1] = trim(p) end
+            local first, second, third = parts[1] or "", parts[2], tonumber(parts[3])
+            if first ~= "" then
+                local e
+                if second and second ~= "" then
+                    e = { name = first, image = resolveImage(second) }
+                else
+                    local img = resolveImage(first)
+                    local found = (not img) and findByName(first)
+                    if found then e = { name = found.name, image = pic(found), id = found.id }
+                    elseif img then e = { name = "", image = img }
+                    else e = { name = first } end
+                end
+                e.key = "Custom:" .. #list .. ":" .. (e.name ~= "" and e.name or "image")
+                e.id = e.id or e.name
+                e.weight = math.max(third or 1, 0.01)
+                list[#list + 1] = e
+            end
+        end
+        return list
+    end
+
+    -- ------------------------------------------------------------ the blacklist (per list, with presets)
+    local RLABEL = { common = "Common", uncommon = "Uncommon", rare = "Rare", veryrare = "Very Rare", ultrarare = "Ultra Rare", maincharacter = "Main Character", lethal = "Lethal", legendary = "Legendary" }
+    local function rlabel(r) return RLABEL[r] or (r:sub(1, 1):upper() .. r:sub(2)) end
+    local function bk(e) return W.Source .. ":" .. norm(e.id) end
+    local function sourceEntries()      -- everything the current list could show, before the blacklist
+        local list = {}
+        if W.Source == "My Own List" then
+            for _, e in ipairs(parseCustom()) do
+                if e.name ~= "" then list[#list + 1] = { id = e.id, name = e.name } end
+            end
+        else
+            for _, e in ipairs(catalog()[W.Source] or {}) do list[#list + 1] = e end
+        end
+        return list
+    end
+    local function presetOptions()
+        local o = { "Clear The Blacklist" }
+        if W.Source == "Items" then o[#o + 1] = "Healing Items"; o[#o + 1] = "Escape Items"; o[#o + 1] = "Items Not Found On Floors"
+        elseif W.Source == "Toons" then o[#o + 1] = "Dev And Lethal Toons"; o[#o + 1] = "Toons I Don't Own"; o[#o + 1] = "Toons I Own"
+        elseif W.Source == "Twisteds" then o[#o + 1] = "Lethal Twisteds"
+        elseif W.Source == "Trinkets" then o[#o + 1] = "Trinkets I Don't Own"; o[#o + 1] = "Trinkets I Own" end
+        local seen, order = {}, {}
+        for _, e in ipairs(sourceEntries()) do
+            if e.rarity and e.rarity ~= "" and not seen[e.rarity] then seen[e.rarity] = true; order[#order + 1] = e.rarity end
+        end
+        table.sort(order, function(x, y) return (RARITY[x] or 3) > (RARITY[y] or 3) end)
+        for _, r in ipairs(order) do o[#o + 1] = rlabel(r) .. " Ones" end
+        return o
+    end
+    local function applyPreset(name)
+        local list = sourceEntries()
+        local own
+        if name:find(" Own$") or name:find("Don't Own$") then
+            own = owned(W.Source == "Toons" and "Towers" or "Trinkets")
+            if not own then toast("Couldn't read what you own here.", "ng"); return end
+        end
+        for _, e in ipairs(list) do W.Black[bk(e)] = nil end
+        if name == "Clear The Blacklist" then W.Presets[W.Source] = nil; return end
+        local rar
+        for _, e in ipairs(list) do
+            if e.rarity and e.rarity ~= "" and name == rlabel(e.rarity) .. " Ones" then rar = e.rarity end
+        end
+        for _, e in ipairs(list) do
+            local hit = false
+            if name == "Healing Items" then hit = e.id == "Bandage" or e.id == "HealthKit" or e.id == "ExtraHeart"
+            elseif name == "Escape Items" then hit = e.id == "EjectButton" or e.id == "SmokeBomb"
+            elseif name == "Items Not Found On Floors" then hit = e.floor ~= true
+            elseif name == "Dev And Lethal Toons" then hit = DEV_TOONS[e.id:lower()] == true
+            elseif name == "Lethal Twisteds" then hit = e.lethal == true
+            elseif own and name:find("Don't Own$") then hit = not own[e.id]
+            elseif own then hit = own[e.id] == true
+            elseif rar then hit = e.rarity == rar end
+            if hit then W.Black[bk(e)] = true end
+        end
+        W.Presets[W.Source] = name
+    end
+    local function blackNames()
+        local out = {}
+        for _, e in ipairs(sourceEntries()) do if W.Black[bk(e)] then out[#out + 1] = e.name end end
+        table.sort(out, function(x, y) return x:lower() < y:lower() end)
+        return out
+    end
+
+    local function buildPool(quiet)
+        local list = {}
+        if W.Source == "My Own List" then
+            list = parseCustom()
+        else
+            local c = catalog()
+            local mine
+            if W.Pool == "Only The Ones I Own" and (W.Source == "Toons" or W.Source == "Trinkets") then
+                mine = owned(W.Source == "Toons" and "Towers" or "Trinkets")
+                if not mine and not quiet then st.status, st.kind = "Couldn't read what you own here, so everything is on the wheel.", "warn" end
+            end
+            for _, e in ipairs(c[W.Source] or {}) do
+                local keep = true
+                if W.Source == "Toons" and W.Pool == "All Except Dev And Lethal Toons" and DEV_TOONS[e.id:lower()] then keep = false end
+                if mine and not mine[e.id] then keep = false end
+                if keep then
+                    list[#list + 1] = { id = e.id, key = e.key, name = e.name, image = pic(e), weight = e.weight }
+                end
+            end
+        end
+        local leave = {}      -- the old "leave these out" text (kept so saved configs still work)
+        for n in tostring(W.Leave):gmatch("[^,;\n]+") do leave[norm(n)] = true end
+        local kept = {}
+        for _, e in ipairs(list) do
+            if not (W.Black[bk(e)] or leave[norm(e.name)] or leave[norm(e.id)]) then kept[#kept + 1] = e end
+        end
+        return kept
+    end
+
+    -- ------------------------------------------------------------ picking
+    local function pickWeighted(list)
+        local total = 0
+        for _, e in ipairs(list) do total += e.weight end
+        local r, acc = math.random() * total, 0
+        for i, e in ipairs(list) do
+            acc += e.weight
+            if r <= acc then return i end
+        end
+        return #list
+    end
+    local function compose(pool)        -- 16 slices: W.Entries different things (every one gets a slice), the rest of the slices repeat them
+        local n = math.max(1, math.min(math.floor(W.Entries), #pool, 16))
+        local bag, chosen = table.clone(pool), {}
+        if W.Mode == "Weighted" then
+            for _ = 1, n do chosen[#chosen + 1] = table.remove(bag, pickWeighted(bag)) end
+        else
+            for i = #bag, 2, -1 do local j = math.random(i); bag[i], bag[j] = bag[j], bag[i] end
+            for i = 1, n do chosen[i] = bag[i] end
+        end
+        local slots = {}
+        for i = 1, 16 do
+            if i <= n then slots[i] = chosen[i]
+            elseif W.Mode == "Weighted" then slots[i] = chosen[pickWeighted(chosen)]
+            else slots[i] = chosen[(i - 1) % n + 1] end
+        end
+        for i = 16, 2, -1 do local j = math.random(i); slots[i], slots[j] = slots[j], slots[i] end
+        return slots
+    end
+    local function matches(e, want, exact)
+        local a, b = norm(e.name), norm(e.id)
+        if exact then return a == want or b == want end
+        return a:find(want, 1, true) ~= nil or b:find(want, 1, true) ~= nil
+    end
+    local function chooseWinner(slots, pool)
+        if W.Winner == WINNERS[2] and trim(W.WinnerName) ~= "" then
+            local want = norm(W.WinnerName)
+            for _, exact in ipairs({ true, false }) do
+                local hits = {}
+                for i, e in ipairs(slots) do if matches(e, want, exact) then hits[#hits + 1] = i end end
+                if #hits > 0 then return hits[math.random(#hits)] end
+                for _, e in ipairs(pool) do
+                    if matches(e, want, exact) then local i = math.random(16); slots[i] = e; return i end     -- not drawn: put it on a random slice
+                end
+            end
+            return math.random(16), "\"" .. W.WinnerName .. "\" isn't in the pool, so it was a random slice."
+        end
+        return math.random(16)
+    end
+
+    -- ------------------------------------------------------------ the GUI (Gigi has it already, everyone else gets a copy that is removed afterwards)
+    local function ensureGui()
+        local pg = LP:FindFirstChildOfClass("PlayerGui")
+        if not pg then return false end
+        local g = pg:FindFirstChild("GigiAbilityUI")
+        local c = g and g:FindFirstChild("BottomRightCorner")
+        if c and c:FindFirstChild("Wheel") and c:FindFirstChild("Flipper") then return true end
+        if g and g == st.built then g:Destroy() end
+        local function new(class, props, parent)
+            local o = Instance.new(class)
+            for k, v in pairs(props) do o[k] = v end
+            o.Parent = parent
+            return o
+        end
+        g = new("ScreenGui", { Name = "GigiAbilityUI", ResetOnSpawn = false, DisplayOrder = -1, IgnoreGuiInset = true, Enabled = false,
+            ZIndexBehavior = Enum.ZIndexBehavior.Sibling })
+        c = new("Frame", { Name = "BottomRightCorner", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, 0, 2, 0), Size = UDim2.new(1, 50, 1, 50), BackgroundTransparency = 1 }, g)
+        new("UIAspectRatioConstraint", { AspectRatio = 1 }, c)
+        local w = new("ImageLabel", { Name = "Wheel", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.new(1, -50, 1, -50),
+            BackgroundTransparency = 1, Image = "rbxassetid://120447416501339", ScaleType = Enum.ScaleType.Fit }, c)
+        new("UIAspectRatioConstraint", { AspectRatio = 1 }, w)
+        for i = 1, 16 do
+            local ang = math.rad((i - 0.5) * 22.5)
+            new("ImageLabel", { Name = "Index" .. i, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.new(0.125, 0, 0.125, 0),
+                Position = UDim2.new(0.5 + 0.45 * math.sin(ang), 0, 0.5 + 0.45 * math.cos(ang), 0), BackgroundTransparency = 1, Image = "" }, w)
+        end
+        new("ImageLabel", { Name = "Flipper", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.1535, 0, 0.1535, 0), Size = UDim2.new(0, 50, 0, 50),
+            BackgroundTransparency = 1, Image = "rbxassetid://108972391154996" }, c)
+        g.Parent = pg
+        st.built = g
+        return true
+    end
+    local function wheelFrame()
+        local pg = LP:FindFirstChildOfClass("PlayerGui")
+        local g = pg and pg:FindFirstChild("GigiAbilityUI")
+        local c = g and g:FindFirstChild("BottomRightCorner")
+        return c and c:FindFirstChild("Wheel")
+    end
+    local function clearLabels()
+        local w = wheelFrame()
+        for i = 1, 16 do
+            local ix = w and w:FindFirstChild("Index" .. i)
+            local lb = ix and ix:FindFirstChild("TSPName")
+            if lb then lb:Destroy() end
+            if ix then ix.ScaleType = Enum.ScaleType.Stretch end
+        end
+    end
+    local function decorate(slots)
+        local w = wheelFrame()
+        if not w then return end
+        for i = 1, 16 do
+            local ix, e = w:FindFirstChild("Index" .. i), slots[i]
+            if ix and e then
+                local old = ix:FindFirstChild("TSPName")
+                if old then old:Destroy() end
+                local hasImg = e.image and e.image ~= ""
+                local showImg = W.Display ~= "Names" and hasImg
+                if showImg then
+                    ix.Image = e.image
+                    ix.ScaleType = Enum.ScaleType.Fit
+                else
+                    ix.Image = ""
+                end
+                local label = e.name ~= "" and e.name or nil
+                if label and (W.Display ~= "Images" or not hasImg) then
+                    local lb = Instance.new("TextLabel")
+                    lb.Name, lb.ZIndex = "TSPName", 6
+                    lb.BackgroundColor3, lb.BackgroundTransparency = Color3.new(0, 0, 0), showImg and 0.35 or 0.25
+                    if showImg then
+                        lb.AnchorPoint, lb.Position, lb.Size = Vector2.new(0.5, 1), UDim2.new(0.5, 0, 1, 0), UDim2.new(1.2, 0, 0.3, 0)
+                    else
+                        lb.AnchorPoint, lb.Position, lb.Size = Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 0.5, 0), UDim2.new(1.15, 0, 0.7, 0)
+                    end
+                    lb.Text, lb.TextColor3, lb.Font = label, Color3.new(1, 1, 1), Enum.Font.GothamBold
+                    lb.TextScaled, lb.TextWrapped = true, true
+                    Instance.new("UICorner", lb).CornerRadius = UDim.new(0.2, 0)
+                    lb.Parent = ix
+                end
+            end
+        end
+    end
+
+    -- ------------------------------------------------------------ the game's own wheel settings
+    local function applyConfig(mod)
+        local c = mod.Config
+        if type(c) ~= "table" then return end
+        if not st.orig then
+            st.orig = {}
+            for _, k in ipairs(CFG_KEYS) do st.orig[k] = c[k] end
+        end
+        c.SpinDuration, c.SpinTurns, c.CelebratePulses, c.CelebrateScale = W.SpinTime, W.Turns, math.max(1, math.floor(W.Pulses)), W.Pop
+        if not W.Sounds then c.ClickSound, c.PulseSound = nil, nil
+        else c.ClickSound, c.PulseSound = st.orig.ClickSound, st.orig.PulseSound end
+    end
+    local function restoreConfig()
+        local mod = st.orig and controller()
+        if mod and type(mod.Config) == "table" then
+            for _, k in ipairs(CFG_KEYS) do mod.Config[k] = st.orig[k] end
+        end
+        st.orig = nil
+    end
+    local function finish()
+        st.spinning = false
+        stopMusic()
+        restoreConfig()
+        clearLabels()
+        if st.built then pcall(function() st.built:Destroy() end); st.built = nil end
+    end
+
+    local W_ = {}
+    function W_.spin(auto)
+        if st.spinning then return false, "The wheel is already spinning." end
+        local pool = buildPool()
+        if #pool == 0 then
+            st.status, st.kind = "Nothing to put on the wheel. Check the contents and the leave-out list (or the game's data isn't available in this place).", "warn"
+            if not auto then toast(st.status, "ng") end
+            return false, st.status
+        end
+        local mod = controller()
+        if not mod or type(mod.play) ~= "function" then
+            st.status, st.kind = "Couldn't load the game's Gigi wheel controller.", "warn"
+            if not auto then toast(st.status, "ng") end
+            return false, st.status
+        end
+        if not ensureGui() then
+            st.status, st.kind = "Couldn't find or build the wheel's GUI.", "warn"
+            if not auto then toast(st.status, "ng") end
+            return false, st.status
+        end
+        local slots = compose(pool)
+        local idx, note = chooseWinner(slots, pool)
+        local keys = {}
+        for i, e in ipairs(slots) do keys[i] = e.key end
+        applyConfig(mod)
+        st.spinning = true
+        st.last = "Spinning..."
+        st.status, st.kind = note or "Spinning!", note and "warn" or "info"
+        st.musicFailed = false
+        task.spawn(mod.play, { Entries = keys, WinningIndex = idx })      -- runs until the game's first wait, by which point it has filled the slices
+        decorate(slots)
+        startMusic()
+        if st.musicFailed then st.status, st.kind = "Spinning! (Couldn't start Gigi's music here.)", "warn" end
+        task.delay(0.05, function() if st.spinning then decorate(slots) end end)
+        task.delay(0.25, function() if st.spinning then decorate(slots) end end)
+        local winner = slots[idx]
+        local total = tonumber(try(function() return mod.getSequenceDuration() end)) or (W.SpinTime + 4)
+        local landAt = tonumber(try(function() return mod.getSpinEndOffset() end)) or (total - 2)
+        task.delay(landAt, function()
+            local nm = winner.name ~= "" and winner.name or "the picture"
+            st.last = nm
+            if W.Announce and alive then toast("Surprise! It landed on " .. nm .. ".", "info") end
+        end)
+        task.delay(total + 0.4, function() if alive then finish() end end)
+        return true
+    end
+    function W_.cancel()
+        local mod = controller()
+        if mod and type(mod.cancel) == "function" then pcall(mod.cancel) end
+        finish()
+    end
+    function W_.unload()
+        W.AutoOn = false
+        pcall(W_.cancel)
+    end
+    task.spawn(function()
+        while alive do
+            task.wait(0.5)
+            if W.AutoOn and not st.spinning and os.clock() >= st.nextAuto then
+                st.nextAuto = os.clock() + W.AutoEvery
+                pcall(W_.spin, true)
+            end
+        end
+    end)
+
+    function W_.build()
+        local function dd(text, key, opts, after)
+            return { t = "dropdown", text = text, get = function() return W[key] end, options = function() return opts end,
+                set = function(o) W[key] = o; if after then after() end end }
+        end
+        local function sl(text, key, mn, mx, dec, step)
+            return { t = "slider", text = text, min = mn, max = mx, dec = dec, step = step, get = function() return W[key] end, set = function(v) W[key] = v end }
+        end
+        local contents = { dd("Wheel Contents", "Source", SOURCES, function() refreshPage() end) }
+        if W.Source == "Toons" then
+            contents[#contents + 1] = dd("Which Toons", "Pool", TOON_POOLS)
+            contents[#contents + 1] = dd("Toon Picture", "ToonPic", PICS)
+        elseif W.Source == "Trinkets" then
+            if W.Pool ~= TRINKET_POOLS[1] and W.Pool ~= TRINKET_POOLS[2] then W.Pool = TRINKET_POOLS[1] end
+            contents[#contents + 1] = dd("Which Trinkets", "Pool", TRINKET_POOLS)
+        elseif W.Source == "My Own List" then
+            contents[#contents + 1] = { t = "text", text = "Separate entries with ;  and the parts of an entry with |   Name | image | weight.  The image is an asset ID (123456 or rbxassetid://123456) or a picture file in the script's folder. The weight is optional (weighted mode). A lone name that exists in the game (an item, Toon, Twisted or trinket) uses its game picture. Example:  Cake | 123456 | 3 ; Gumball ; Gigi ; Mystery | rbxassetid://789" }
+            contents[#contents + 1] = { t = "input", text = "My Entries", placeholder = "Cake | 123456 | 3 ; Gumball ; Gigi", get = function() return W.Custom end, set = function(t) W.Custom = tostring(t or "") end }
+        end
+        if W.Source ~= "Toons" and W.Source ~= "Trinkets" then W.Pool = TOON_POOLS[1] end
+        contents[#contents + 1] = { t = "text", text = "Blacklisted entries never go on the wheel. Pick a preset for this list, or add and remove entries one at a time." }
+        contents[#contents + 1] = { t = "dropdown", text = "Blacklist Preset", get = function() return W.Presets[W.Source] or "None" end,
+            options = presetOptions, set = function(o) applyPreset(o); refreshPage() end }
+        contents[#contents + 1] = { t = "dropdown", text = "Add To Blacklist", get = function() return "Choose an entry..." end,
+            options = function()
+                local out = {}
+                for _, e in ipairs(sourceEntries()) do if not W.Black[bk(e)] then out[#out + 1] = e.name end end
+                table.sort(out, function(x, y) return x:lower() < y:lower() end)
+                if #out == 0 then out[1] = "(nothing left to add)" end
+                return out
+            end,
+            set = function(o)
+                for _, e in ipairs(sourceEntries()) do
+                    if e.name == o then W.Black[bk(e)] = true; W.Presets[W.Source] = "Custom"; refreshPage(); return end
+                end
+            end }
+        contents[#contents + 1] = { t = "dropdown", text = "Remove From Blacklist", get = function() return "Choose an entry..." end,
+            options = function()
+                local out = blackNames()
+                if #out == 0 then out[1] = "(nothing blacklisted)" end
+                return out
+            end,
+            set = function(o)
+                for _, e in ipairs(sourceEntries()) do
+                    if e.name == o and W.Black[bk(e)] then W.Black[bk(e)] = nil; W.Presets[W.Source] = "Custom"; refreshPage(); return end
+                end
+            end }
+        contents[#contents + 1] = { t = "readout", text = "Blacklisted", get = function()
+            local n = blackNames()
+            if #n == 0 then return "Nothing" end
+            local txt = table.concat(n, ", ")
+            return #txt > 70 and (#n .. " entries: " .. txt:sub(1, 64) .. "...") or txt
+        end }
+        contents[#contents + 1] = { t = "readout", text = "Entries Available", get = function()
+            local n = #buildPool(true)
+            return string.format("%d available, %d on the wheel", n, math.min(math.floor(W.Entries), n, 16))
+        end }
+        local picking = {
+            { t = "text", text = "The wheel always has 16 slices, like Gigi's. Different Entries is how many different things share them (her real wheel has around 9), so the rest of the slices repeat. Weighted repeats common things more. Normal shares the slices out evenly." },
+            sl("Different Entries On The Wheel", "Entries", 1, 16, 0, 1),
+            dd("Picking", "Mode", MODES),
+            dd("Show", "Display", DISPLAYS),
+            dd("Winner", "Winner", WINNERS, function() refreshPage() end),
+        }
+        if W.Winner == WINNERS[2] then
+            picking[#picking + 1] = { t = "input", text = "Winning Entry", placeholder = "e.g. Gumball", get = function() return W.WinnerName end, set = function(t) W.WinnerName = tostring(t or "") end }
+        end
+        return {
+            { title = "Wheel", controls = {
+                { t = "text", text = "Plays Gigi's Surprise! wheel on your screen only. Nothing is sent to the server and nothing is given to you." },
+                { t = "buttons", items = {
+                    { label = "Spin The Wheel", style = "primary", fn = function() local ok, why = W_.spin(false); if not ok and why then st.status = why end end },
+                    { label = "Stop", fn = function() W_.cancel(); st.status, st.kind = "Stopped.", "info" end },
+                } },
+                { t = "livetext", get = function() return st.kind, st.status end },
+                { t = "readout", text = "Last Result", get = function() return st.last end },
+            } },
+            { title = "Contents", controls = contents },
+            { title = "Picking", controls = picking },
+            { title = "Look", controls = {
+                sl("Spin Time (Seconds)", "SpinTime", 1, 15, 1, 0.5),
+                sl("Extra Turns", "Turns", 1, 12, 0, 1),
+                sl("Winner Pulses", "Pulses", 1, 8, 0, 1),
+                sl("Winner Pop Size", "Pop", 1, 1.6, 2, 0.05),
+                { t = "buttons", items = { { label = "Use The Game's Wheel Settings", fn = function()
+                    W.SpinTime, W.Turns, W.Pulses, W.Pop = 2, 3, 3, 1.1
+                    refreshPage()
+                    toast("Back to Gigi's own spin: 2 seconds, 3 turns, 3 pulses, 1.1 pop.", "info")
+                end } } },
+                { t = "toggle", text = "Gigi's Ability Music", get = function() return W.Music end, set = function(v) W.Music = v end },
+                { t = "toggle", text = "Wheel Sounds", get = function() return W.Sounds end, set = function(v) W.Sounds = v end },
+                { t = "toggle", text = "Announce The Winner", get = function() return W.Announce end, set = function(v) W.Announce = v end },
+            } },
+            { title = "Auto Spin", controls = {
+                { t = "toggle", text = "Auto Spin", get = function() return W.AutoOn end, set = function(v) W.AutoOn = v; st.nextAuto = 0 end },
+                sl("Seconds Between Spins", "AutoEvery", 3, 120, 0, 1),
+            } },
+        }
+    end
+
+    W_.serialize = function()
+        local t = {}
+        for k, v in pairs(W) do if k ~= "AutoOn" and k ~= "Black" then t[k] = v end end
+        local black = {}
+        for key in pairs(W.Black) do black[#black + 1] = key end
+        table.sort(black)
+        t.Black = black
+        return t
+    end
+    W_.apply = function(d)
+        if type(d) ~= "table" then return end
+        for k, v in pairs(d) do
+            if W[k] ~= nil and k ~= "AutoOn" and k ~= "Black" and type(v) == type(W[k]) then W[k] = v end
+        end
+        if type(d.Black) == "table" then
+            W.Black = {}
+            for _, key in ipairs(d.Black) do if type(key) == "string" then W.Black[key] = true end end
+        end
+        W.Entries = math.clamp(math.floor(tonumber(W.Entries) or 9), 1, 16)
+        if not table.find(SOURCES, W.Source) then W.Source = "Items" end
+        if not table.find(MODES, W.Mode) then W.Mode = "Weighted" end
+        if not table.find(DISPLAYS, W.Display) then W.Display = "Images" end
+        if not table.find(WINNERS, W.Winner) then W.Winner = "Random" end
+        if not table.find(PICS, W.ToonPic) then W.ToonPic = "Render" end
+        W.SpinTime, W.Turns = math.clamp(W.SpinTime, 1, 15), math.clamp(W.Turns, 1, 12)
+        W.Pulses, W.Pop = math.clamp(W.Pulses, 1, 8), math.clamp(W.Pop, 1, 1.6)
+        W.AutoEvery = math.clamp(W.AutoEvery, 3, 120)
+    end
+    return W_
+end)()
+UI.hints["Different Entries On The Wheel"] = "How many different things are on the 16 slices. Fewer means more repeats, like Gigi's real wheel."
+UI.hints["Blacklist Preset"] = UI.hints["Blacklist Preset"] or "Fills the blacklist in one go."
+UI.hints["Gigi's Ability Music"] = "Plays the music Gigi's real ability plays while the wheel is out, and stops it when the wheel goes away."
+UI.hints["Wheel Contents"] = "What goes on the wheel: items, Toons, Twisteds, trinkets, or your own list."
+UI.hints["Picking"] = "Weighted: common things repeat more. Normal: the slices are shared out evenly."
+UI.hints["Spin The Wheel"] = "Plays the wheel on your screen only."
+--#endregion page-wheel
+
 --#region page-teleport
 -- Teleportation, Anti AFK, Enable Jump, Spin, Auto Teleport and Teleport Safety.
 -- One function whose result goes into Features.tele (build helpers / serialize / apply / unload), for the same reason as Features.twistedvis:
@@ -16104,6 +17155,7 @@ Features.switches = {
             AutoInspire = Auto.Inspire.Auto, InstantInspire = Auto.Inspire.Instant, AutoRevive = Auto.Revive.Auto,
             AntiAfk = Features.tele.AntiAfk, AutoTeleportElevator = Features.tele.AutoElevator, AutoTeleportFake = Features.tele.AutoFake,
             TeleportSafety = Features.tele.Safety.On,
+            AutoUseItems = Features.autoitems.Use.On, AutoHeal = Features.autoitems.Heal.On,
         }
     end,
     apply = function(d)
@@ -16128,6 +17180,8 @@ Features.switches = {
         if has("MoreSkillChecks") then Fun.Enabled = d.MoreSkillChecks; Fun.Status = d.MoreSkillChecks and "On" or "Off" end
         if has("Blotspeak") then Fun.Blot.Set(d.Blotspeak) end
         if has("ChaseQuit") then Auto.ChaseQuit = d.ChaseQuit == true end
+        if has("AutoUseItems") then Features.autoitems.setUse(d.AutoUseItems) end
+        if has("AutoHeal") then Features.autoitems.setHeal(d.AutoHeal) end
         if has("AutoRevive") then Auto.Revive.Auto = d.AutoRevive; Auto.Revive.Status = d.AutoRevive and "On" or "Off" end
         if has("Ctrllock") then Fun.Ctrl.Set(d.Ctrllock) end
         if has("ToonChatSounds") then Fun.TChat.SetSounds(d.ToonChatSounds) end
@@ -16239,6 +17293,7 @@ UI.tabs = {
     { id = "camera",     name = "Camera",       cat = "fun",      icon = "fun",        build = UI.buildCameraPage },
     { id = "character",  name = "Character",    cat = "fun",      icon = "fun",        build = UI.buildCharacterPage },
     { id = "animations", name = "Animations",   cat = "fun",      icon = "fun",        build = UI.buildAnimationsPage },
+    { id = "wheel",      name = "Surprise Wheel", cat = "fun",    icon = "fun",        build = function() return Features.wheel.build() end },
     -- Configs
     { id = "configs",    name = "Configs",      cat = "configs",  icon = "configs",    build = buildConfigsPage },
     -- Options
@@ -17110,6 +18165,8 @@ function Destroy()
     pcall(Features.twistedvis.unload)
     pcall(Features.hoverinfo.unload)
     pcall(Features.tele.unload)
+    pcall(Features.autoitems.unload)
+    pcall(Features.wheel.unload)
     pcall(Fun.Unload)
     pcall(SP.Unload)
     pcall(Auto.Unload)
