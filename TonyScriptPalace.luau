@@ -706,7 +706,7 @@ do
             if hf then
                 local its = cats.Items
                 local function kindOf(c)
-                    if c.Name:find("Monster$") or c:FindFirstChild("Chasing") or c:FindFirstChild("LostInterest") then return "Twisted" end
+                    if c.Name:find("Monster$") or c.Name:find("^Twisted") or c:FindFirstChild("Chasing") or c:FindFirstChild("LostInterest") then return "Twisted" end
                     local stats = c:FindFirstChild("Stats")
                     if c.Name:find("Generator") or c.Name:find("DualGen") or c:GetAttribute("MachineFamily") ~= nil or c:GetAttribute("IsDualGen") ~= nil
                         or (stats and stats:FindFirstChild("Completed")) then return "Machine" end
@@ -8680,7 +8680,7 @@ Features.twistedvis = (function()
         local e = dataCache[m.Name]
         if e and (e.data or os.clock() - e.at < 5) then return e.data end
         local md = ReplicatedStorage:FindFirstChild("MonsterData")
-        local mod = md and md:FindFirstChild(m.Name)
+        local mod = md and (md:FindFirstChild(m.Name) or md:FindFirstChild((m.Name:gsub("^Twisted", "")) .. "Monster"))
         local ok, t = false, nil
         if mod and mod:IsA("ModuleScript") then ok, t = pcall(require, mod) end
         e = { data = (ok and type(t) == "table") and t or false, at = os.clock() }
@@ -9765,25 +9765,42 @@ Features.automation = {
 -- AUTO USE ITEMS + AUTO HEAL   (Automation tab)
 -- Items are used with the same call the game's item buttons make (found with RemoteSpy):
 --     ReplicatedStorage.Events.ItemEvent:InvokeServer(Character, Character.Inventory.SlotN, nil)
--- Auto Heal watches the Twisteds like Teleport Safety does (a distance in studs, or each Twisted's Kill Radius plus extra studs) and uses a Bandage or
--- Health Kit when one gets too close. Twisteds that can't hurt you right now are skipped:
---   lethal ones (MonsterData.Lethal), Dessa, Connie, Blot himself (his hands still count), Glisten / Gourdy until enraged (GlistenActivated / AngryAnimPlayed),
---   Waxwell until Dessa lets him attack (SuppressChasingUntilActivated), Squirm until he grabs you (GrabbedBySquirm), and Rodger / Razzle & Dazzle / Astro
---   until they are awake (Chasing, Attacking or BeamActive). Those last three are guesses from what a Twisted shows, so there are Always / Never lists.
+-- Auto Heal watches the Twisteds like Teleport Safety does (a distance in studs, or each Twisted's Kill Radius plus extra studs) and uses a healing item
+-- (Bandage, Health Kit and, if switched on, Extra Heart, in the order you rank them) when one gets too close or you are inside its Kill Radius.
+-- It does nothing while you have the Spared buff (DebuffConfig.DessaSpared, a StringValue on your Character that the HUD shows). Twisteds that can't
+-- hurt you right now are skipped:
+--   lethal ones (MonsterData.Lethal, plus Dioda by name since the two new Lethals have no MonsterData), Dessa, Connie, Blot himself (his hands still count),
+--   Glisten / Gourdy until enraged (GlistenActivated / AngryAnimPlayed), Waxwell until Dessa lets him attack (SuppressChasingUntilActivated), and
+--   Rodger / Razzle & Dazzle / Astro until they are awake (Chasing, Attacking or BeamActive). Those last three are guesses from what a Twisted shows,
+--   so there are Always / Never lists.
+-- Squirm is timed instead of measured: the server sets the Character attribute GrabbedBySquirm while he holds you and ends the grab after
+--   TwistedSquirmConfig.GRAB.MAX_DURATION (4 seconds), which costs a heart. Auto Heal heals when the grab is nearly out of time. Auto Escape sends the
+--   game's own struggle call, Events.TwistedSquirmGrab:FireServer("Struggle", "left" | "right"). The server accepts the two sides only when they
+--   alternate, at least 0.05 s apart, and 20 of them fill the bar, so about one second is the fastest an escape can be.
+-- Twisteds are named <Name>Monster, except Dessa and Dioda, which are named Twisted<Name>.
 -- No new top-level locals (the main chunk is out of space), same as Features.tele.
 ----------------------------------------------------------------------
 Features.autoitems = (function()
     local A = {
         Use  = { On = false, Delay = 0.35, KeepHeals = true, Black = {}, Preset = "None" },
-        Heal = { On = false, Mode = "Distance In Studs", Studs = 25, Extra = 12, When = "I'm Hurt", Priority = "Bandages First",
+        Heal = { On = false, Mode = "Distance In Studs", Studs = 25, Extra = 12, When = "I'm Hurt",
+                 Order = { "Bandage", "HealthKit", "ExtraHeart" }, UseExtraHeart = false, ExtraKeep = 1, SkipSpared = true, SquirmLeft = 1.0,
                  Connie = true, ConnieStuds = 20, Always = "", Never = "" },
+        Escape = { On = false, Style = "Instant (Fastest The Server Allows)", Rate = 10 },
     }
     local MODES = { "Distance In Studs", "Twisted's Kill Radius" }
     local WHENS = { "I'm Hurt", "I'm On One Heart" }
-    local PRIOS = { "Bandages First", "Health Kits First" }
-    local HEAL_ITEMS = { Bandage = true, HealthKit = true }
+    local ESC_STYLES = { "Instant (Fastest The Server Allows)", "Mash At A Set Speed" }
+    local HEAL_IDS = { "Bandage", "HealthKit", "ExtraHeart" }
+    local HEAL_NAMES = { Bandage = "Bandage", HealthKit = "Health Kit", ExtraHeart = "Extra Heart" }
+    local function healIdFromName(n) for _, id in ipairs(HEAL_IDS) do if HEAL_NAMES[id] == n then return id end end end
+    local function isHealItem(item)     -- what "Keep Healing Items" protects from Auto Use Items
+        return item == "Bandage" or item == "HealthKit" or (item == "ExtraHeart" and A.Heal.UseExtraHeart)
+    end
     local use  = { status = "Off", kind = "info", last = 0, busy = false, fails = {} }
     local heal = { status = "Off", kind = "info", cool = 0, busy = false, close = nil, notified = -100 }
+    local sq   = { id = nil, at = 0, dur = 4, evAt = nil, endedAt = nil, remote = nil, hooked = false, pct = nil, side = nil, nextAt = 0, sent = 0,
+                   status = "Off", kind = "info", last = "None yet" }
 
     local function myChar()
         local ch = LP.Character
@@ -9866,7 +9883,7 @@ Features.autoitems = (function()
         if use.busy or now - use.last < U.Delay then return end
         for _, s in ipairs(slotsOf(ch)) do
             local key = s.name .. s.item
-            local skip = s.item == "ReviveHeart" or U.Black[s.item] or (U.KeepHeals and A.Heal.On and HEAL_ITEMS[s.item]) or (use.fails[key] and now < use.fails[key])
+            local skip = s.item == "ReviveHeart" or U.Black[s.item] or (U.KeepHeals and A.Heal.On and isHealItem(s.item)) or (use.fails[key] and now < use.fails[key])
             if not skip then
                 use.busy, use.last = true, now
                 task.spawn(function()
@@ -9918,7 +9935,7 @@ Features.autoitems = (function()
         local e = mdCache[m.Name]
         if not e or (not e.data and os.clock() - e.at > 5) then
             local md = ReplicatedStorage:FindFirstChild("MonsterData")
-            local mod = md and md:FindFirstChild(m.Name)
+            local mod = md and (md:FindFirstChild(m.Name) or md:FindFirstChild((m.Name:gsub("^Twisted", "")) .. "Monster"))
             local ok, t = false, nil
             if mod and mod:IsA("ModuleScript") then ok, t = pcall(require, mod) end
             e = { data = (ok and type(t) == "table") and t or false, at = os.clock() }
@@ -9931,6 +9948,7 @@ Features.autoitems = (function()
         if setOf("Never")[base] then return "on your Never list" end
         if setOf("Always")[base] then return nil end
         if base:find("dessa", 1, true) then return "Dessa" end
+        if base:find("dioda", 1, true) then return "lethal (Dioda)" end
         local d = mdata(m)
         if d and (d.Lethal == true or d.Rarity == "Lethal") then return "lethal" end
         if base == "connie" then return "Connie is passive" end
@@ -9976,13 +9994,60 @@ Features.autoitems = (function()
         return e.list
     end
 
-    -- the thing closest to being "too close": { name, dist, limit }, and how far over the line it is (<= 0 means too close)
+    -- ------------------------------------------------------------ Squirm's grab and the Spared buff
+    local function hookSquirm()         -- the game tells the client about the grab with Events.TwistedSquirmGrab: GrabStart / GrabProgress / GrabEnd
+        if sq.hooked then return end
+        local evs = ReplicatedStorage:FindFirstChild("Events")
+        local r = evs and evs:FindFirstChild("TwistedSquirmGrab")
+        if not (r and r:IsA("RemoteEvent")) then return end
+        sq.hooked, sq.remote = true, r
+        connect(r.OnClientEvent, function(kind, data)
+            local now = os.clock()
+            if kind == "GrabStart" then
+                sq.at, sq.evAt, sq.endedAt, sq.pct, sq.sent, sq.side = now, now, nil, 0, 0, nil
+                if type(data) == "table" and tonumber(data.maxDuration) then sq.dur = math.max(tonumber(data.maxDuration), 0.5) end
+            elseif kind == "GrabProgress" then
+                if type(data) == "table" and tonumber(data.percentage) then sq.pct = tonumber(data.percentage) end
+            elseif kind == "GrabEnd" then
+                local escaped = type(data) == "table" and data.escaped == true
+                sq.last = string.format(escaped and "Escaped after %.1fs (%d presses)" or "Squirm held on until the time ran out (%.1fs, %d presses)", now - sq.at, sq.sent)
+                sq.evAt, sq.endedAt, sq.id = nil, now, nil
+            end
+        end)
+    end
+    local function squirmLeft(ch)       -- seconds left on Squirm's grab, or nil when he isn't holding you
+        hookSquirm()
+        local id = ch:GetAttribute("GrabbedBySquirm")
+        local now = os.clock()
+        if id == nil or (sq.endedAt and now - sq.endedAt < 0.5) then sq.id = nil; return nil end
+        if sq.id ~= id then
+            sq.id = id
+            sq.at = (sq.evAt and now - sq.evAt < 1.5) and sq.evAt or now
+            sq.pct, sq.sent, sq.side = sq.pct or 0, 0, nil
+        end
+        return sq.dur - (now - sq.at)
+    end
+    local function isSpared(ch)         -- the Spared buff is a StringValue named DessaSpared on your Character (that is what the HUD shows)
+        for _, c in ipairs(ch:GetChildren()) do
+            if c:IsA("StringValue") then
+                local dt = c:FindFirstChild("DebuffType")
+                if c.Name:find("Spared", 1, true) or (dt and dt:IsA("StringValue") and dt.Value:find("Spared", 1, true)) then
+                    local exp = tonumber(c:GetAttribute("ExpiresAt"))
+                    if not exp or exp > Workspace:GetServerTimeNow() then return true end
+                end
+            end
+        end
+        return false
+    end
+
+    -- the thing closest to being "too close": { name, dist, limit, inside / secs }, and how far over the line it is (<= 0 means too close).
+    -- Being inside a Twisted's Kill Radius always counts, even when that is further than the distance you picked.
     local function scan(ch, hrp)
         local H = A.Heal
         local best, bestOver
-        local function consider(name, d, limit)
+        local function consider(name, d, limit, inside)
             local over = d - limit
-            if not bestOver or over < bestOver then bestOver = over; best = { name = name, dist = d, limit = limit } end
+            if not bestOver or over < bestOver then bestOver = over; best = { name = name, dist = d, limit = limit, inside = inside } end
         end
         local cr = Workspace:FindFirstChild("CurrentRoom")
         for _, room in ipairs(cr and cr:GetChildren() or {}) do
@@ -9992,23 +10057,24 @@ Features.autoitems = (function()
                 if m:IsA("Model") then
                     local base = norm(m.Name)
                     if base == "blott" then blot = m end
-                    if not whyIgnored(m, base, ch) then
+                    if base ~= "squirm" and not whyIgnored(m, base, ch) then      -- Squirm is timed instead (below)
                         local r = rootOf(m)
                         if r then
                             local d = (r.Position - hrp.Position).Magnitude
-                            if base == "squirm" then d = 0 end      -- he is holding you
-                            local limit = H.Mode == MODES[1] and H.Studs or ((tonumber(mdata(m) and mdata(m).KillRadius) or 4) + H.Extra)
-                            consider((m.Name:gsub("Monster$", "")), d, limit)
+                            local kr = tonumber(mdata(m) and mdata(m).KillRadius) or 4
+                            local limit = H.Mode == MODES[1] and math.max(H.Studs, kr) or (kr + H.Extra)
+                            consider((m.Name:gsub("^Twisted", ""):gsub("Monster$", "")), d, limit, d <= kr)
                         end
                     end
                 end
             end
             if blot and not setOf("Never").blott then
                 local kr = tonumber(mdata(blot) and mdata(blot).KillRadius) or 4
-                local limit = H.Mode == MODES[1] and H.Studs or (kr + H.Extra)
+                local limit = H.Mode == MODES[1] and math.max(H.Studs, kr) or (kr + H.Extra)
                 for _, arm in ipairs(blotHands(room)) do
                     local half = math.max(arm.Size.X, arm.Size.Y, arm.Size.Z) / 2
-                    consider("Blot's hand", math.max((arm.Position - hrp.Position).Magnitude - half, 0), limit)
+                    local d = math.max((arm.Position - hrp.Position).Magnitude - half, 0)
+                    consider("Blot's hand", d, limit, d <= kr)
                 end
             end
             if H.Connie then
@@ -10023,10 +10089,23 @@ Features.autoitems = (function()
                 end
             end
         end
+        -- Squirm doesn't hurt you when he grabs you, only when the grab runs out. So his grab counts once it has H.SquirmLeft seconds left.
+        if not setOf("Never").squirm then
+            local left = squirmLeft(ch)
+            if left then
+                local over = left - H.SquirmLeft
+                if not bestOver or over < bestOver then bestOver = over; best = { name = "Squirm's grab", dist = math.max(left, 0), limit = H.SquirmLeft, secs = true } end
+            end
+        end
         return best, bestOver
     end
 
     -- ------------------------------------------------------------ Auto Heal
+    local function whatTriggered(b)
+        if b.secs then return string.format("Squirm's grab had %.1fs left", b.dist) end
+        if b.inside then return "you were inside the kill radius of " .. b.name end
+        return string.format("%s was %.0f studs away", b.name, b.dist)
+    end
     local function healTick()
         local H = A.Heal
         if not H.On and UI.current ~= "automation" then heal.close = nil; return end      -- nothing to do and nobody is looking at the readout
@@ -10035,30 +10114,65 @@ Features.autoitems = (function()
         local best, over = scan(ch, hrp)
         heal.close = best
         if not H.On then heal.status, heal.kind = "Off", "info"; return end
+        if H.SkipSpared and isSpared(ch) then heal.status, heal.kind = "Spared: nothing can hurt you right now, so Auto Heal is waiting.", "safe"; return end
+        if not (best and over <= 0) then
+            if best and best.secs then heal.status = string.format("Squirm is holding you (%.1fs left). Healing at %.1fs.", best.dist, best.limit)
+            else heal.status = "Watching. Nothing dangerous is close." end
+            heal.kind = "safe"
+            return
+        end
         local hurt = hum.Health < hum.MaxHealth - 0.001
-        local total = hum.Health + math.max(tonumber(ch:GetAttribute("BonusHearts")) or 0, 0) + math.max(tonumber(ch:GetAttribute("ShieldHearts")) or 0, 0)
-        if not (best and over <= 0) then heal.status, heal.kind = "Watching. Nothing dangerous is close.", "safe"; return end
-        if not hurt then heal.status, heal.kind = best.name .. " is close, but you're at full health.", "safe"; return end
+        local bonus = math.max(tonumber(ch:GetAttribute("BonusHearts")) or 0, 0)
+        local total = hum.Health + bonus + math.max(tonumber(ch:GetAttribute("ShieldHearts")) or 0, 0)
         if H.When == WHENS[2] and total > 1.001 then heal.status, heal.kind = best.name .. " is close. Waiting until you're on one heart.", "safe"; return end
-        local now = os.clock()
-        if heal.busy or now < heal.cool then return end
-        local order = H.Priority == PRIOS[1] and { "Bandage", "HealthKit" } or { "HealthKit", "Bandage" }
-        local slots = slotsOf(ch)
-        for _, item in ipairs(order) do
-            for _, s in ipairs(slots) do
-                if s.item == item then
-                    heal.busy, heal.cool = true, now + 1.2
-                    task.spawn(function()
-                        local ok = useSlot(ch, s)
-                        heal.busy = false
-                        heal.status, heal.kind = ok and string.format("Used %s: %s was %.0f studs away.", item, best.name, best.dist) or ("Couldn't use " .. item .. "."), ok and "safe" or "warn"
-                    end)
-                    return
-                end
+        -- the first item in your ranking that you have and that can be used right now. Bandages and Health Kits only work when you're hurt, an Extra Heart
+        -- works any time (it adds a bonus heart), so it is only used while you have fewer than H.ExtraKeep bonus hearts.
+        local slots, pick = slotsOf(ch), nil
+        for _, id in ipairs(H.Order) do
+            local usable = (id == "ExtraHeart") and (H.UseExtraHeart and bonus < H.ExtraKeep) or (id ~= "ExtraHeart" and hurt)
+            if usable then
+                for _, s in ipairs(slots) do if s.item == id then pick = s; break end end
+                if pick then break end
             end
         end
-        heal.status, heal.kind = best.name .. " is close, but you have no Bandage or Health Kit.", "warn"
-        if now - heal.notified > 20 then heal.notified = now; toast(best.name .. " is close and you have nothing to heal with.", "ng") end
+        local now = os.clock()
+        if not pick then
+            if not hurt then heal.status, heal.kind = best.name .. " is close, but you're at full health.", "safe"; return end
+            heal.status, heal.kind = best.name .. " is close, but you have nothing to heal with.", "warn"
+            if now - heal.notified > 20 then heal.notified = now; toast(best.name .. " is close and you have nothing to heal with.", "ng") end
+            return
+        end
+        if heal.busy or now < heal.cool then return end
+        heal.busy, heal.cool = true, now + 1.2
+        local why = whatTriggered(best)
+        task.spawn(function()
+            local ok, reply = useSlot(ch, pick)
+            heal.busy = false
+            local refused = ok and (reply == false or (type(reply) == "table" and reply.Outcome == false))
+            local name = HEAL_NAMES[pick.item] or pick.item
+            if ok and not refused then heal.status, heal.kind = string.format("Used %s: %s.", name, why), "safe"
+            else heal.status, heal.kind = string.format("The game didn't accept the %s.", name), "warn" end
+        end)
+    end
+
+    -- ------------------------------------------------------------ Auto Escape (Twisted Squirm)
+    local function escapeTick()
+        local E = A.Escape
+        if not E.On then if sq.status ~= "Off" then sq.status, sq.kind = "Off", "info" end return end
+        local ch = LP.Character
+        local left = ch and squirmLeft(ch)
+        if not left then sq.side = nil; sq.status, sq.kind = "On. Waiting for Squirm to grab you.", "info"; return end
+        local now = os.clock()
+        sq.status, sq.kind = string.format("Escaping Squirm: %d%% (%d presses, %.1fs left)", math.floor((sq.pct or 0) * 100 + 0.5), sq.sent, math.max(left, 0)), "safe"
+        if now < sq.nextAt then return end
+        local r = sq.remote
+        if not r then sq.status, sq.kind = "Couldn't find the Squirm grab event.", "warn"; return end
+        -- the server wants the sides to alternate and at least 0.05 s between presses, so the quickest safe gap is a little over that
+        local gap = E.Style == ESC_STYLES[1] and 0.065 or math.max(1 / math.clamp(tonumber(E.Rate) or 10, 3, 15), 0.065)
+        sq.side = (sq.side == "left") and "right" or "left"
+        sq.nextAt = now + gap
+        sq.sent += 1
+        pcall(r.FireServer, r, "Struggle", sq.side)
     end
 
     local acc = 0
@@ -10069,15 +10183,32 @@ Features.autoitems = (function()
         acc = 0
         pcall(useTick); pcall(healTick)
     end)
+    connect(RunService.Heartbeat, function()
+        if not alive then return end
+        pcall(escapeTick)
+    end)
 
     function A.setUse(v) A.Use.On = v and true or false; use.status = A.Use.On and "On" or "Off" end
     function A.setHeal(v) A.Heal.On = v and true or false; heal.cool = 0 end
-    function A.unload() A.Use.On = false; A.Heal.On = false end
+    function A.setEscape(v) A.Escape.On = v and true or false; sq.nextAt = 0; sq.status, sq.kind = A.Escape.On and "On. Waiting for Squirm to grab you." or "Off", "info" end
+    function A.unload() A.Use.On = false; A.Heal.On = false; A.Escape.On = false end
 
     function A.sections()
-        local U, H = A.Use, A.Heal
+        local U, H, E = A.Use, A.Heal, A.Escape
+        local function prioDropdown(i, label)       -- a ranking: picking an item that's already ranked swaps the two, so each item stays in the list once
+            return { t = "dropdown", text = label, get = function() return HEAL_NAMES[H.Order[i]] end,
+                options = function() return { HEAL_NAMES.Bandage, HEAL_NAMES.HealthKit, HEAL_NAMES.ExtraHeart } end,
+                set = function(o)
+                    local id = healIdFromName(o)
+                    if not id or H.Order[i] == id then return end
+                    local j = table.find(H.Order, id)
+                    if j then H.Order[j] = H.Order[i] end
+                    H.Order[i] = id
+                    refreshPage()
+                end }
+        end
         local heal_c = {
-            { t = "text", text = "Uses a Bandage or Health Kit the moment a Twisted gets too close. Distance In Studs uses one distance for every Twisted. Twisted's Kill Radius uses each Twisted's own kill radius plus the extra studs. Skipped: lethal Twisteds, Dessa, Connie, Blot himself (his hands still count), Glisten and Gourdy until they're enraged, Waxwell until he's attacking for Dessa, Squirm until he grabs you, and Rodger, Razzle & Dazzle and Astro until they're awake." },
+            { t = "text", text = "Uses a healing item the moment a Twisted gets too close or you're inside its kill radius. It waits while you have the Spared buff, since nothing can hurt you then. Distance In Studs uses one distance for every Twisted (being inside a Twisted's kill radius always counts too). Twisted's Kill Radius uses each Twisted's own kill radius plus the extra studs. Squirm is timed instead: it heals when his grab is almost out of time. Skipped: lethal Twisteds (Dessa and Dioda too), Connie, Blot himself (his hands still count), Glisten and Gourdy until they're enraged, Waxwell until he's attacking for Dessa, and Rodger, Razzle & Dazzle and Astro until they're awake." },
             { t = "toggle", text = "Auto Heal When A Twisted Is Too Close", get = function() return H.On end,
                 set = function(v) A.setHeal(v); toast(v and "Auto Heal is on." or "Auto Heal is off.", "info") end },
             { t = "dropdown", text = "Heal Check", get = function() return H.Mode end, options = function() return MODES end, set = function(o) H.Mode = o; refreshPage() end },
@@ -10089,7 +10220,18 @@ Features.autoitems = (function()
         end
         for _, c in ipairs({
             { t = "dropdown", text = "Heal When", get = function() return H.When end, options = function() return WHENS end, set = function(o) H.When = o end },
-            { t = "dropdown", text = "Use First", get = function() return H.Priority end, options = function() return PRIOS end, set = function(o) H.Priority = o end },
+            { t = "toggle", text = "Don't Heal While Spared", get = function() return H.SkipSpared end, set = function(v) H.SkipSpared = v end },
+            { t = "slider", text = "Heal Squirm's Grab When This Many Seconds Are Left", min = 0.3, max = 3.5, dec = 1, step = 0.1, get = function() return H.SquirmLeft end, set = function(v) H.SquirmLeft = v end },
+            { t = "toggle", text = "Include Extra Heart", get = function() return H.UseExtraHeart end, set = function(v) H.UseExtraHeart = v; refreshPage() end },
+            { t = "text", text = "Heal Priority: the first item in this list that you have, and that can be used right now, is the one used. Bandages and Health Kits need you to be hurt. An Extra Heart adds a bonus heart, so it can be used at full health too. It's skipped unless Include Extra Heart is on." },
+            prioDropdown(1, "1st Choice"),
+            prioDropdown(2, "2nd Choice"),
+            prioDropdown(3, "3rd Choice"),
+        }) do heal_c[#heal_c + 1] = c end
+        if H.UseExtraHeart then
+            heal_c[#heal_c + 1] = { t = "slider", text = "Use Extra Hearts Until I Have This Many Bonus Hearts", min = 1, max = 5, dec = 0, step = 1, get = function() return H.ExtraKeep end, set = function(v) H.ExtraKeep = v end }
+        end
+        for _, c in ipairs({
             { t = "toggle", text = "Also Heal Near Connie Machines", get = function() return H.Connie end, set = function(v) H.Connie = v; refreshPage() end },
         }) do heal_c[#heal_c + 1] = c end
         if H.Connie then
@@ -10105,13 +10247,26 @@ Features.autoitems = (function()
                 return b and string.format("%s, %.0f studs (limit %.0f)", b.name, b.dist, b.limit) or "Nothing counted"
             end },
         }) do heal_c[#heal_c + 1] = c end
+        local esc_c = {
+            { t = "text", text = "When Twisted Squirm grabs you, you have 4 seconds of pressing left and right alternately to get free, or he hurts you. This does the pressing for you with the game's own escape call. The server only accepts one press per 0.05 seconds and needs 20 of them, so the fastest possible escape takes about a second, and Instant uses almost exactly that. Mash At A Set Speed lets you choose a slower, more human pace." },
+            { t = "toggle", text = "Auto Escape Twisted Squirm", get = function() return E.On end,
+                set = function(v) A.setEscape(v); toast(v and "Auto Escape is on." or "Auto Escape is off.", "info") end },
+            { t = "dropdown", text = "Escape Style", get = function() return E.Style end, options = function() return ESC_STYLES end, set = function(o) E.Style = o; refreshPage() end },
+        }
+        if E.Style == ESC_STYLES[2] then
+            esc_c[#esc_c + 1] = { t = "slider", text = "Presses Per Second", min = 3, max = 15, dec = 0, step = 1, get = function() return E.Rate end, set = function(v) E.Rate = v end }
+        end
+        for _, c in ipairs({
+            { t = "livetext", get = function() return sq.kind, sq.status end },
+            { t = "readout", text = "Last Squirm Grab", get = function() return sq.last end },
+        }) do esc_c[#esc_c + 1] = c end
         return {
             { title = "Auto Use Items", controls = {
                 { t = "text", text = "Uses whatever is in your inventory, one item after another, as soon as it can. Good for Tape farming, or just wasting items. Ambrosia Hearts are never used." },
                 { t = "toggle", text = "Auto Use Items", get = function() return U.On end, set = function(v) A.setUse(v) end },
                 { t = "slider", text = "Delay Between Uses (Seconds)", min = 0.1, max = 3, dec = 2, step = 0.05, get = function() return U.Delay end, set = function(v) U.Delay = v end },
-                { t = "toggle", text = "Keep Bandages And Health Kits While Auto Heal Is On", get = function() return U.KeepHeals end, set = function(v) U.KeepHeals = v end },
-                { t = "text", text = "Blacklisted items are never used by Auto Use Items. Pick a preset, or add and remove items one at a time. (Auto Heal still uses Bandages and Health Kits whatever the blacklist says.)" },
+                { t = "toggle", text = "Keep Healing Items While Auto Heal Is On", get = function() return U.KeepHeals end, set = function(v) U.KeepHeals = v end },
+                { t = "text", text = "Blacklisted items are never used by Auto Use Items. Pick a preset, or add and remove items one at a time. (Auto Heal still uses Bandages, Health Kits and, if it's set to include them, Extra Hearts, whatever the blacklist says.)" },
                 { t = "dropdown", text = "Blacklist Preset", get = function() return U.Preset end, options = function() return PRESET_OPTS end,
                     set = function(o)
                         applyPreset(o)
@@ -10148,6 +10303,7 @@ Features.autoitems = (function()
                 { t = "livetext", get = function() return use.kind, use.status end },
             } },
             { title = "Auto Heal", controls = heal_c },
+            { title = "Escape Twisted Squirm", controls = esc_c },
         }
     end
 
@@ -10156,8 +10312,10 @@ Features.autoitems = (function()
         for id in pairs(A.Use.Black) do black[#black + 1] = id end
         table.sort(black)
         return { UseDelay = A.Use.Delay, KeepHeals = A.Use.KeepHeals, Blacklist = black, BlacklistPreset = A.Use.Preset,
-            Heal = { Mode = A.Heal.Mode, Studs = A.Heal.Studs, Extra = A.Heal.Extra, When = A.Heal.When, Priority = A.Heal.Priority,
-                Connie = A.Heal.Connie, ConnieStuds = A.Heal.ConnieStuds, Always = A.Heal.Always, Never = A.Heal.Never } }
+            Heal = { Mode = A.Heal.Mode, Studs = A.Heal.Studs, Extra = A.Heal.Extra, When = A.Heal.When, Order = { A.Heal.Order[1], A.Heal.Order[2], A.Heal.Order[3] },
+                UseExtraHeart = A.Heal.UseExtraHeart, ExtraKeep = A.Heal.ExtraKeep, SkipSpared = A.Heal.SkipSpared, SquirmLeft = A.Heal.SquirmLeft,
+                Connie = A.Heal.Connie, ConnieStuds = A.Heal.ConnieStuds, Always = A.Heal.Always, Never = A.Heal.Never },
+            Escape = { Style = A.Escape.Style, Rate = A.Escape.Rate } }
     end
     A.apply = function(d)
         if type(d) ~= "table" then return end
@@ -10168,12 +10326,27 @@ Features.autoitems = (function()
             for _, id in ipairs(d.Blacklist) do if type(id) == "string" then A.Use.Black[id] = true end end
         end
         if type(d.BlacklistPreset) == "string" then A.Use.Preset = d.BlacklistPreset end
+        local e = d.Escape
+        if type(e) == "table" then
+            if table.find(ESC_STYLES, e.Style) then A.Escape.Style = e.Style end
+            A.Escape.Rate = math.clamp(tonumber(e.Rate) or A.Escape.Rate, 3, 15)
+        end
         local h = d.Heal
         if type(h) ~= "table" then return end
         local H = A.Heal
         if table.find(MODES, h.Mode) then H.Mode = h.Mode end
         if table.find(WHENS, h.When) then H.When = h.When end
-        if table.find(PRIOS, h.Priority) then H.Priority = h.Priority end
+        if type(h.Order) == "table" then         -- the ranking: keep what's valid, drop repeats, and put anything missing at the end
+            local seen, order = {}, {}
+            for _, id in ipairs(h.Order) do if HEAL_NAMES[id] and not seen[id] then seen[id] = true; order[#order + 1] = id end end
+            for _, id in ipairs(HEAL_IDS) do if not seen[id] then order[#order + 1] = id end end
+            H.Order = order
+        elseif h.Priority == "Health Kits First" then H.Order = { "HealthKit", "Bandage", "ExtraHeart" }       -- saved before the ranking existed
+        elseif h.Priority == "Bandages First" then H.Order = { "Bandage", "HealthKit", "ExtraHeart" } end
+        if type(h.UseExtraHeart) == "boolean" then H.UseExtraHeart = h.UseExtraHeart end
+        if type(h.SkipSpared) == "boolean" then H.SkipSpared = h.SkipSpared end
+        H.ExtraKeep = math.clamp(math.floor(tonumber(h.ExtraKeep) or H.ExtraKeep), 1, 5)
+        H.SquirmLeft = math.clamp(tonumber(h.SquirmLeft) or H.SquirmLeft, 0.3, 3.5)
         H.Studs = math.clamp(tonumber(h.Studs) or H.Studs, 3, 80)
         H.Extra = math.clamp(tonumber(h.Extra) or H.Extra, 0, 60)
         H.ConnieStuds = math.clamp(tonumber(h.ConnieStuds) or H.ConnieStuds, 5, 60)
@@ -10184,10 +10357,20 @@ Features.autoitems = (function()
     return A
 end)()
 UI.hints["Auto Use Items"] = "Uses every item in your inventory as fast as the delay allows. Good for Tape farming."
-UI.hints["Auto Heal When A Twisted Is Too Close"] = "Uses a Bandage or Health Kit when a Twisted that can hurt you gets too close."
+UI.hints["Don't Teleport While Spared"] = "The Spared buff means nothing can hurt you until it runs out, so Teleport Safety waits."
+UI.hints["Auto Heal When A Twisted Is Too Close"] = "Uses a healing item when a Twisted that can hurt you gets too close, or you're inside its kill radius. Waits while you're Spared."
 UI.hints["Blacklist Preset"] = "Fills the blacklist in one go."
 UI.hints["Heal When"] = "Heal while you're missing any heart, or only once you're down to your last heart."
-UI.hints["Use First"] = "Which healing item is used first when you have both."
+UI.hints["1st Choice"] = "The healing item used first. If you don't have it, or it can't be used right now, the 2nd choice is tried, then the 3rd."
+UI.hints["2nd Choice"] = "Used when the 1st choice isn't available. Picking an item that's already ranked swaps the two."
+UI.hints["3rd Choice"] = "Used when neither of the first two is available."
+UI.hints["Include Extra Heart"] = "Lets Auto Heal use Extra Hearts too (a bonus heart that absorbs your next hit). It's ranked in the Heal Priority list below."
+UI.hints["Use Extra Hearts Until I Have This Many Bonus Hearts"] = "Stops Auto Heal from stacking more Extra Hearts than this."
+UI.hints["Don't Heal While Spared"] = "The Spared buff means nothing can hurt you until it runs out, so there's nothing to heal for."
+UI.hints["Heal Squirm's Grab When This Many Seconds Are Left"] = "Squirm's grab lasts 4 seconds and hurts you if it runs out. Auto Heal waits until this many seconds are left."
+UI.hints["Auto Escape Twisted Squirm"] = "Presses left and right for you when Squirm grabs you, so you get free before the time runs out."
+UI.hints["Escape Style"] = "Instant presses as fast as the server allows (about a second to escape). The other style lets you pick a slower speed."
+UI.hints["Presses Per Second"] = "How fast Auto Escape presses. The server needs 20 presses, and the grab only lasts 4 seconds."
 UI.hints["Also Heal Near Connie Machines"] = "Heals (when you're hurt) if you're close to a machine Connie has touched."
 
 --#endregion autoitems
@@ -10934,7 +11117,7 @@ Features.tele = (function()
         Spin = { On = false, Speed = 20 },
         AutoElevator = false,                             -- panic mode starts -> real elevator
         AutoFake = false,                                 -- the elevator opens / the floor starts -> fake elevator
-        Safety = { On = false, Mode = "Distance In Studs", Studs = 20, Extra = 12 },
+        Safety = { On = false, Mode = "Distance In Studs", Studs = 20, Extra = 12, SkipSpared = true },
     }
     local SAFETY_MODES = { "Distance In Studs", "Twisted's Kill Radius" }
     local last = { kind = "info", text = "No teleport yet." }
@@ -11209,7 +11392,7 @@ Features.tele = (function()
         local e = mdCache[m.Name]
         if not e or (not e.data and os.clock() - e.at > 5) then
             local md = ReplicatedStorage:FindFirstChild("MonsterData")
-            local mod = md and md:FindFirstChild(m.Name)
+            local mod = md and (md:FindFirstChild(m.Name) or md:FindFirstChild((m.Name:gsub("^Twisted", "")) .. "Monster"))
             local ok, t = false, nil
             if mod and mod:IsA("ModuleScript") then ok, t = pcall(require, mod) end
             e = { data = (ok and type(t) == "table") and t or false, at = os.clock() }
@@ -11222,10 +11405,22 @@ Features.tele = (function()
     end
 
     local sf = { cool = 0, notified = -100, state = "Off", kind = "info", close = nil }
+    local function isSpared(ch)         -- the Spared buff: a StringValue named DessaSpared on your Character (what the HUD shows). Nothing targets you while it lasts.
+        for _, c in ipairs(ch:GetChildren()) do
+            if c:IsA("StringValue") then
+                local dt = c:FindFirstChild("DebuffType")
+                if c.Name:find("Spared", 1, true) or (dt and dt:IsA("StringValue") and dt.Value:find("Spared", 1, true)) then
+                    local exp = tonumber(c:GetAttribute("ExpiresAt"))
+                    if not exp or exp > Workspace:GetServerTimeNow() then return true end
+                end
+            end
+        end
+        return false
+    end
     local function safetyTick()
         local S = T.Safety
         if not S.On and UI.current ~= "automation" then sf.close = nil; return end        -- nothing to do, and nobody is looking at the readout
-        local _, hrp = me()
+        local myCh, hrp = me()
         if not hrp then sf.close = nil; sf.state, sf.kind = S.On and "Waiting for you to have a character." or "Off", "info"; return end
         local bestOver, best
         for _, m in ipairs(monsters()) do
@@ -11235,7 +11430,7 @@ Features.tele = (function()
                 local limit = S.Mode == "Distance In Studs" and S.Studs or ((monsterStat(m, "KillRadius") or 4) + S.Extra)
                 if not bestOver or d - limit < bestOver then
                     bestOver = d - limit
-                    best = { name = (m.Name:gsub("Monster$", "")), dist = d, limit = limit }
+                    best = { name = (m.Name:gsub("^Twisted", ""):gsub("Monster$", "")), dist = d, limit = limit }
                 end
             end
         end
@@ -11246,6 +11441,7 @@ Features.tele = (function()
         if inElevatorStat() then sf.state, sf.kind = "Paused: you're in the elevator.", "info"; return end
         fakeList(false)
         if insideFake(hrp.Position) then sf.state, sf.kind = "Safe: you're in the Labs fake elevator.", "safe"; return end
+        if S.SkipSpared and isSpared(myCh) then sf.state, sf.kind = "Spared: nothing can hurt you right now, so Safety is waiting.", "safe"; return end
         sf.state, sf.kind = "Watching. Twisted Dessa isn't counted.", "safe"
         local now = os.clock()
         if not (bestOver and bestOver <= 0) or now < sf.cool or busy then return end
@@ -11402,6 +11598,7 @@ Features.tele = (function()
                 set = function(v) T.setSafety(v); toast(v and "Teleport Safety is on." or "Teleport Safety is off.", "info") end },
             { t = "dropdown", text = "Danger Check", get = function() return S.Mode end,
                 options = function() return SAFETY_MODES end, set = function(o) S.Mode = o; refreshPage() end },
+            { t = "toggle", text = "Don't Teleport While Spared", get = function() return S.SkipSpared end, set = function(v) S.SkipSpared = v end },
         }
         if S.Mode == "Distance In Studs" then
             safety[#safety + 1] = { t = "slider", text = "Teleport When A Twisted Is Within (Studs)", min = 3, max = 80, dec = 0, step = 1,
@@ -11421,7 +11618,7 @@ Features.tele = (function()
 
     -- saved with configs (the on/off switches are saved by the "switches" entry)
     function T.serialize()
-        return { JumpPower = T.Jump.Power, SpinSpeed = T.Spin.Speed, SafetyMode = T.Safety.Mode, SafetyStuds = T.Safety.Studs, SafetyExtra = T.Safety.Extra }
+        return { JumpPower = T.Jump.Power, SpinSpeed = T.Spin.Speed, SafetyMode = T.Safety.Mode, SafetyStuds = T.Safety.Studs, SafetyExtra = T.Safety.Extra, SafetySkipSpared = T.Safety.SkipSpared }
     end
     function T.apply(d)
         if type(d) ~= "table" then return end
@@ -11430,6 +11627,7 @@ Features.tele = (function()
         if table.find(SAFETY_MODES, d.SafetyMode) then T.Safety.Mode = d.SafetyMode end
         T.Safety.Studs = math.clamp(tonumber(d.SafetyStuds) or T.Safety.Studs, 3, 80)
         T.Safety.Extra = math.clamp(tonumber(d.SafetyExtra) or T.Safety.Extra, 0, 60)
+        if type(d.SafetySkipSpared) == "boolean" then T.Safety.SkipSpared = d.SafetySkipSpared end
     end
 
     afkSet(true)           -- Anti AFK is on from the start
@@ -14794,7 +14992,7 @@ local Snd = { K = {} }
         if not twistedNames then
             twistedNames = {}
             local md = ReplicatedStorage:FindFirstChild("MonsterData")
-            if md then for _, c in ipairs(md:GetChildren()) do twistedNames[#twistedNames + 1] = (c.Name:gsub("Monster$", "")) end end
+            if md then for _, c in ipairs(md:GetChildren()) do twistedNames[#twistedNames + 1] = (c.Name:gsub("^Twisted", ""):gsub("Monster$", "")) end end
             table.sort(twistedNames, function(a, b) return a:lower() < b:lower() end)
         end
         local out = { "Any" }
@@ -17318,7 +17516,7 @@ Features.switches = {
             AutoInspire = Auto.Inspire.Auto, InstantInspire = Auto.Inspire.Instant, AutoRevive = Auto.Revive.Auto,
             AntiAfk = Features.tele.AntiAfk, AutoTeleportElevator = Features.tele.AutoElevator, AutoTeleportFake = Features.tele.AutoFake,
             TeleportSafety = Features.tele.Safety.On,
-            AutoUseItems = Features.autoitems.Use.On, AutoHeal = Features.autoitems.Heal.On,
+            AutoUseItems = Features.autoitems.Use.On, AutoHeal = Features.autoitems.Heal.On, AutoEscapeSquirm = Features.autoitems.Escape.On,
         }
     end,
     apply = function(d)
@@ -17345,6 +17543,7 @@ Features.switches = {
         if has("ChaseQuit") then Auto.ChaseQuit = d.ChaseQuit == true end
         if has("AutoUseItems") then Features.autoitems.setUse(d.AutoUseItems) end
         if has("AutoHeal") then Features.autoitems.setHeal(d.AutoHeal) end
+        if has("AutoEscapeSquirm") then Features.autoitems.setEscape(d.AutoEscapeSquirm) end
         if has("AutoRevive") then Auto.Revive.Auto = d.AutoRevive; Auto.Revive.Status = d.AutoRevive and "On" or "Off" end
         if has("Ctrllock") then Fun.Ctrl.Set(d.Ctrllock) end
         if has("ToonChatSounds") then Fun.TChat.SetSounds(d.ToonChatSounds) end
