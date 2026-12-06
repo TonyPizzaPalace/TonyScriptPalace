@@ -5919,7 +5919,7 @@ end
 -- Toggles: the whole thing, Dialogue Sounds, and Roleplay Style (every box white). It is all client side, so only you see the boxes.
 -- The Roblox bubbles (TextChatService.BubbleChatConfiguration) are switched off while it is on and put back exactly as they were.
 ----------------------------------------------------------------------
-Fun.TChat = { Enabled = false, Sounds = true, RPStyle = false }
+Fun.TChat = { Enabled = false, Sounds = true, RPStyle = false, CustomTime = false, ByLength = false, Time = 8 }
 do
     local TC = Fun.TChat
     local TCS = game:GetService("TextChatService")
@@ -6005,6 +6005,21 @@ do
         return out
     end
 
+    local function boxTime(len)         -- how long a box stays before it fades
+        if not TC.CustomTime then return math.clamp(2.5 + len * 0.05, 3, 8) end       -- the original behaviour
+        if TC.ByLength then return math.clamp(2.5 + len * 0.05, math.min(3, TC.Time), TC.Time) end
+        return TC.Time
+    end
+    local function fadeOut(gui)
+        if not gui.Parent then return end
+        for _, t in ipairs(gather(gui)) do
+            local goal = {}
+            for p in pairs(t.v) do goal[p] = 1 end
+            TweenService:Create(t.o, FADE, goal):Play()
+        end
+        Debris:AddItem(gui, 0.5)
+    end
+
     local function show(char, raw)
         local hrp = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
         if not hrp then return false end
@@ -6016,7 +6031,18 @@ do
             -- no Toon data for this character. Roleplay Mode draws its own white box for every chat message (placed using the character's size), so give it a
             -- moment to do that and, if it did, keep it instead of drawing a second one on top
             task.wait(0.1)
-            if not hrp.Parent or hrp:FindFirstChild("TextBox") then return false end
+            if not hrp.Parent then return false end
+            local theirs = hrp:FindFirstChild("TextBox")
+            if theirs then
+                -- Roleplay Mode keeps its box for 10 seconds whatever is said. With Custom Box Time on, cut it short to the chosen time (it can't be made longer than 10)
+                if TC.CustomTime then
+                    local lb = theirs:FindFirstChild("Frame") and theirs.Frame:FindFirstChild("DialogueBox")
+                    local text = (lb and lb:IsA("TextLabel") and lb.Text) or tostring(raw or "")
+                    local dur = boxTime(utf8.len(text) or #text)
+                    if dur < 9.8 then task.delay(dur, fadeOut, theirs) end      -- skipped if a newer message already replaced this box
+                end
+                return false
+            end
         end
 
         -- incoming chat text arrives HTML-escaped and the box label has RichText off, so undo the escaping
@@ -6061,7 +6087,7 @@ do
         boxes[gui] = true
         shown += 1
 
-        local dur = math.clamp(2.5 + len * 0.05, 3, 8)
+        local dur = boxTime(len)
         Debris:AddItem(gui, dur + 0.5)
         for _, t in ipairs(targets) do TweenService:Create(t.o, FADE, t.v):Play() end
         TweenService:Create(gui, FADE, { StudsOffsetWorldSpace = Vector3.new(0, 5 + lift, 0) }):Play()
@@ -6134,13 +6160,16 @@ do
     function TC.Set(v) TC.Enabled = v and true or false; pcall(step) end
     function TC.SetSounds(v) TC.Sounds = v and true or false end
     function TC.SetRP(v) TC.RPStyle = v and true or false end
+    function TC.SetCustomTime(v) TC.CustomTime = v and true or false end
+    function TC.SetByLength(v) TC.ByLength = v and true or false end
+    function TC.SetTime(v) TC.Time = math.clamp(tonumber(v) or 8, 1, 10) end
     TC.toonName, TC.infoFor = toonName, infoFor          -- the name tag / chat name engine below reads Toon names, colours and display names through these
     function TC.hasInfo() return infoTable() ~= nil end
     function TC.status()
         if not TC.Enabled then return "info", "Off. Chat uses the normal Roblox bubbles." end
         if not template(nil) then return "bad", "On, but the game's text box template wasn't found, so the Roblox bubbles stay on." end
         if not infoTable() then
-            if gameDrawsBoxes() then return "info", "On. This is Roleplay Mode, which already shows white Toon boxes for chat, so the game's own boxes are kept." end
+            if gameDrawsBoxes() then return "info", "On. This is Roleplay Mode, which already shows white Toon boxes for chat, so the game's own boxes are kept (Custom Box Time can shorten them)." end
             return "warn", "On, but this place has no Toon data, so every box is the plain white Roleplay style with no sound."
         end
         return "safe", "On. Chat shows as Toon boxes above heads (" .. shown .. " so far)."
@@ -8570,6 +8599,18 @@ local function buildESPPage()
     end
     fkCtl[#fkCtl + 1] = { t = "text", text = "The flasks (beakers) in the Laboratory's PacOrbs. Ichor Flasks are Beaker_IchorLow and Beaker_IchorHalf, Ambrosia Flasks are Beaker_Ambrosia. Colors: All The Same uses one color for all three, Ichor And Ambrosia splits them into Ichor Flasks and Ambrosia Flasks, and All Three Separate gives Low, Half and Ambrosia their own colors. A Laboratory floor has hundreds of Ichor Flasks and they all share the Max Highlights limit with every other ESP, so Only Highlight The Nearest Flasks (on by default) keeps it to the closest ones: How Many Nearest caps the number, and Only Within also drops anything farther than that many studs. Ambrosia Flasks are rare, so by default they ignore that limit. Turn the option off to mark every flask (the shared Max Highlights limit then keeps only the closest ones overall)." }
     secs[#secs + 1] = { title = "Ichor And Ambrosia Flasks", controls = fkCtl }
+    for i, sec in ipairs(secs) do        -- the Flasks belong with the Objects, right under Glitter Glue
+        if sec.title == "Ichor And Ambrosia Flasks" then
+            for j, other in ipairs(secs) do
+                if other.title == "Glitter Glue Puddle" then
+                    table.remove(secs, i)
+                    table.insert(secs, j + (i > j and 1 or 0), sec)
+                    break
+                end
+            end
+            break
+        end
+    end
     return secs
 end
 
@@ -9174,6 +9215,12 @@ function UI.buildChatPage()
                 set = function(v) Fun.TChat.SetSounds(v); toast(v and "Toon talk sounds on." or "Toon talk sounds off. Boxes only.", "info") end },
             { t = "toggle", text = "Roleplay Style Boxes", get = function() return Fun.TChat.RPStyle end,
                 set = function(v) Fun.TChat.SetRP(v); toast(v and "Every box is white, like Roleplay Mode." or "Boxes use each Toon's colour again.", "info") end },
+            { t = "toggle", text = "Custom Box Time", get = function() return Fun.TChat.CustomTime end,
+                set = function(v) Fun.TChat.SetCustomTime(v); toast(v and "Boxes now use the time below." or "Boxes go back to the default time (3 to 8 seconds by text length).", "info") end },
+            { t = "toggle", text = "Box Time Depends On Text Length", get = function() return Fun.TChat.ByLength end,
+                set = function(v) Fun.TChat.SetByLength(v) end },
+            { t = "slider", text = "Box Time (Seconds)", min = 1, max = 10, dec = 1, step = 0.5, get = function() return Fun.TChat.Time end, set = function(v) Fun.TChat.SetTime(v) end },
+            { t = "text", text = "Custom Box Time replaces the default (which already lasts longer for longer messages, 3 to 8 seconds). The slider is how long every box stays, or the longest it can stay when it depends on text length (short messages then go away sooner). Roleplay Mode's own boxes last 10 seconds, so 10 is the top, and in Roleplay Mode this can only shorten its boxes." },
             { t = "livetext", get = function() return Fun.TChat.status() end },
             { t = "text", text = "Roleplay Style Boxes makes every box white and uses the standard font. It keeps the sounds unless you also turn Dialogue Sounds off, which gives the fully silent Roleplay look. Whispers aren't shown as boxes." },
         } },
@@ -10154,19 +10201,18 @@ UI.hints["Also Heal Near Connie Machines"] = "Heals (when you're hurt) if you're
 ----------------------------------------------------------------------
 Features.wheel = (function()
     local W = {
-        Source = "Items", Pool = "All", ToonPic = "Render", Mode = "Weighted", Display = "Images", Leave = "", Custom = "", Entries = 9, Black = {}, Presets = {},
+        Source = "Items", Pool = "All", Mode = "Weighted", Display = "Images", Leave = "", Custom = "", Entries = 9, Black = {}, Presets = {},
         Winner = "Random", WinnerName = "", SpinTime = 2, Turns = 3, Pulses = 3, Pop = 1.1, Sounds = true, Announce = true,
         AutoOn = false, AutoEvery = 8, Music = true,
     }
     local SOURCES = { "Items", "Toons", "Twisteds", "Trinkets", "My Own List" }
     local TOON_POOLS = { "All", "All Except Dev And Lethal Toons", "Only The Ones I Own" }
     local TRINKET_POOLS = { "All", "Only The Ones I Own" }
-    local PICS = { "Render", "Icon" }
     local MODES = { "Weighted", "Normal" }
     local DISPLAYS = { "Images", "Names", "Images And Names" }
     local WINNERS = { "Random", "A Specific Entry" }
     local DEV_TOONS = { dandy = true, dyle = true, dioda = true, dessa = true }
-    local RARITY = { common = 8, uncommon = 5, rare = 3, veryrare = 1.5, ultrarare = 0.75, maincharacter = 2, lethal = 1, legendary = 1 }
+    local RARITY = { common = 8, uncommon = 5, rare = 3, veryrare = 1.5, ultrarare = 0.75, maincharacter = 2, main = 2, lethal = 1, legendary = 1 }
     local CFG_KEYS = { "SpinDuration", "SpinTurns", "CelebratePulses", "CelebrateScale", "ClickSound", "PulseSound" }
     local st = { status = "Ready.", kind = "info", last = "None yet", spinning = false, orig = nil, built = nil, count = 0, nextAuto = 0 }
     local getA = getcustomasset or getsynasset
@@ -10209,6 +10255,34 @@ Features.wheel = (function()
         table.sort(out, function(a, b) return a.id:lower() < b.id:lower() end)
         return out
     end
+    local ITEM_CACHE = ROOT_DIR .. "/SurpriseWheelItems.json"      -- the Lobby has no ItemModules, so the item list is remembered from the last time it was seen in a match
+    local itemsSaved = false
+    local function saveItems(list)
+        if itemsSaved or not writefile then return end
+        itemsSaved = true
+        local rows = {}
+        for _, e in ipairs(list) do rows[#rows + 1] = { id = e.id, name = e.name, image = e.image, rarity = e.rarity, floor = e.floor } end
+        pcall(function()
+            if makefolder and isfolder and not isfolder(ROOT_DIR) then makefolder(ROOT_DIR) end
+            writeFile(ITEM_CACHE, game:GetService("HttpService"):JSONEncode(rows))
+        end)
+    end
+    local function loadItems()
+        local raw = readFile(ITEM_CACHE)
+        if not raw then return {} end
+        local ok, data = pcall(function() return game:GetService("HttpService"):JSONDecode(raw) end)
+        local out = {}
+        if ok and type(data) == "table" then
+            for _, r in ipairs(data) do
+                if type(r) == "table" and type(r.id) == "string" then
+                    local rar = lower(r.rarity)
+                    out[#out + 1] = { id = r.id, key = r.id, name = tostring(r.name or r.id), image = type(r.image) == "string" and r.image or nil,
+                        weight = RARITY[rar] or 3, rarity = rar, floor = r.floor == true }
+                end
+            end
+        end
+        return out
+    end
     local function catalog()
         if cat and os.clock() - cat.at < 60 then return cat end
         cat = { at = os.clock(), Items = {}, Toons = {}, Twisteds = {}, Trinkets = {} }
@@ -10217,6 +10291,7 @@ Features.wheel = (function()
             cat.Items[#cat.Items + 1] = { id = e.id, key = e.id, name = tostring(e.d.Name or e.id), image = e.d.Icon, weight = weight(e.d),
                 rarity = lower(e.d.Rarity), floor = e.d.FloorItem == true }
         end
+        if #cat.Items > 0 then saveItems(cat.Items) else cat.Items = loadItems() end
         local sd = ReplicatedStorage:FindFirstChild("SharedData")
         for _, e in ipairs(readFolder(sd and sd:FindFirstChild("TowerData"))) do
             cat.Toons[#cat.Toons + 1] = { id = e.id, key = "Toon:" .. e.id, name = tostring(e.d.Name or e.id), render = e.d.Render, icon = e.d.Icon,
@@ -10231,21 +10306,30 @@ Features.wheel = (function()
         end
         return cat
     end
-    local function owned(folderName)
+    local function owned(folderName)       -- the names of the Toons / Trinkets you own, or nil if they can't be read here
         local pd = ReplicatedStorage:FindFirstChild("PlayerData")
         local mine = pd and pd:FindFirstChild(tostring(LP.UserId))
         local f = mine and mine:FindFirstChild(folderName)
-        if not f then return nil end
-        local set = {}
-        for _, c in ipairs(f:GetChildren()) do set[c.Name] = true end
-        return set
-    end
-    local function pic(e)
-        if e.render or e.icon then
-            local a, b = e.render, e.icon
-            if W.ToonPic == "Icon" then a, b = b, a end
-            return (a and a ~= "") and a or b
+        if f then                           -- in a match: ReplicatedStorage.PlayerData.<UserId>.Towers / .Trinkets
+            local set = {}
+            for _, c in ipairs(f:GetChildren()) do set[c.Name] = true end
+            return set
         end
+        local ok, list = pcall(function()   -- in the Lobby: MyDataController's replica, Data.Towers = { {Toon, Skin}, ... }, Data.Trinkets = { {Trinket}, ... }
+            return require(ReplicatedStorage.Modules.MyDataController).getMyReplica().Data[folderName]
+        end)
+        if ok and type(list) == "table" then
+            local set = {}
+            for _, row in pairs(list) do
+                local n = type(row) == "table" and row[1] or row
+                if type(n) == "string" then set[n] = true end
+            end
+            return set
+        end
+        return nil
+    end
+    local function pic(e)           -- Toons show their icon (the render is only used if a Toon has no icon)
+        if e.render or e.icon then return (e.icon and e.icon ~= "") and e.icon or e.render end
         return e.image
     end
 
@@ -10302,7 +10386,7 @@ Features.wheel = (function()
     end
 
     -- ------------------------------------------------------------ the blacklist (per list, with presets)
-    local RLABEL = { common = "Common", uncommon = "Uncommon", rare = "Rare", veryrare = "Very Rare", ultrarare = "Ultra Rare", maincharacter = "Main Character", lethal = "Lethal", legendary = "Legendary" }
+    local RLABEL = { common = "Common", uncommon = "Uncommon", rare = "Rare", veryrare = "Very Rare", ultrarare = "Ultra Rare", maincharacter = "Main Character", main = "Main", lethal = "Lethal", legendary = "Legendary" }
     local function rlabel(r) return RLABEL[r] or (r:sub(1, 1):upper() .. r:sub(2)) end
     local function bk(e) return W.Source .. ":" .. norm(e.id) end
     local function sourceEntries()      -- everything the current list could show, before the blacklist
@@ -10457,7 +10541,7 @@ Features.wheel = (function()
             o.Parent = parent
             return o
         end
-        g = new("ScreenGui", { Name = "GigiAbilityUI", ResetOnSpawn = false, DisplayOrder = -1, IgnoreGuiInset = true, Enabled = false,
+        g = new("ScreenGui", { Name = "GigiAbilityUI", ResetOnSpawn = false, DisplayOrder = 5, IgnoreGuiInset = true, Enabled = false,
             ZIndexBehavior = Enum.ZIndexBehavior.Sibling })
         c = new("Frame", { Name = "BottomRightCorner", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, 0, 2, 0), Size = UDim2.new(1, 50, 1, 50), BackgroundTransparency = 1 }, g)
         new("UIAspectRatioConstraint", { AspectRatio = 1 }, c)
@@ -10546,10 +10630,80 @@ Features.wheel = (function()
     end
     local function finish()
         st.spinning = false
+        if st.native then st.native.cancel(); st.native = nil end
         stopMusic()
         restoreConfig()
         clearLabels()
         if st.built then pcall(function() st.built:Destroy() end); st.built = nil end
+    end
+
+    -- ------------------------------------------------------------ the built-in wheel (used where the game has no GigiWheelController, like the Lobby)
+    -- Same look and timing as Gigi's: the wheel slides in from the bottom right corner, spins (Quint, slowing down) with every picture kept upright, a flipper kicks as each
+    -- slice passes it, the winning slice pulses, then it slides away. The flipper sits up and to the left of the wheel's middle, so a slice is "under" it when
+    -- its angle (from straight down, turning towards the right) is 225, and the wheel's Rotation that lands slice N there is (N - 0.5) * 22.5 - 225.
+    local CLICK_PATH, PULSE_PATH = "Sounds.Toon.Gigi.Ability.Click4", "Sounds.Toon.Gigi.Ability.Pulse"
+    local function nativePlay(wheel, idx)
+        local corner = wheel.Parent
+        local gui = corner.Parent
+        local flipper = corner:FindFirstChild("Flipper")
+        local slices = {}
+        for i = 1, 16 do slices[i] = wheel:FindFirstChild("Index" .. i) end
+        local SLIDE, CELEB, POINTER = 0.35, 1, 225
+        local SPIN, TURNS, PULSES, POP = W.SpinTime, W.Turns, math.max(1, math.floor(W.Pulses)), W.Pop
+        local target = TURNS * 360 + ((idx - 0.5) * 22.5 - POINTER) % 360
+        local H = { dead = false, landAt = SLIDE + SPIN, total = SLIDE + SPIN + CELEB + SLIDE }
+        local audio = W.Sounds and try(function() return require(ReplicatedStorage.SharedUtils.Audio) end) or nil
+        local function snd(path) if audio then pcall(function() audio:PlayOne(path) end) end end
+        local function setRot(r)
+            wheel.Rotation = r
+            for i = 1, 16 do if slices[i] then slices[i].Rotation = -r end end      -- keeps every picture upright
+        end
+        task.spawn(function()
+            setRot(0)
+            corner.Position = UDim2.new(1, 0, 2, 0)
+            if flipper then flipper.Rotation = 0 end
+            gui.Enabled = true
+            TweenService:Create(corner, TweenInfo.new(SLIDE, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Position = UDim2.new(1, 0, 1, 0) }):Play()
+            task.wait(SLIDE)
+            if H.dead then return end
+            local t0, last, kick, done = os.clock(), nil, 0, false
+            local conn
+            conn = RunService.RenderStepped:Connect(function(dt)
+                local a = math.clamp((os.clock() - t0) / SPIN, 0, 1)
+                local r = target * TweenService:GetValue(a, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+                setRot(r)
+                local s = math.floor(((POINTER + r) % 360) / 22.5) + 1
+                if last and s ~= last then kick = -30; snd(CLICK_PATH) end
+                last = s
+                kick += (0 - kick) * math.min(1, dt * 14)
+                if flipper then flipper.Rotation = kick end
+                if a >= 1 then done = true; conn:Disconnect() end
+            end)
+            while not done and not H.dead do task.wait() end
+            if conn.Connected then conn:Disconnect() end
+            if H.dead then return end
+            if flipper then flipper.Rotation = 0 end
+            local win = slices[idx]
+            if win then
+                local base, per = win.Size, CELEB / PULSES
+                for _ = 1, PULSES do
+                    if H.dead then return end
+                    snd(PULSE_PATH)
+                    TweenService:Create(win, TweenInfo.new(per / 2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = UDim2.new(base.X.Scale * POP, 0, base.Y.Scale * POP, 0) }):Play()
+                    task.wait(per / 2)
+                    TweenService:Create(win, TweenInfo.new(per / 2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Size = base }):Play()
+                    task.wait(per / 2)
+                end
+            else
+                task.wait(CELEB)
+            end
+            if H.dead then return end
+            TweenService:Create(corner, TweenInfo.new(SLIDE, Enum.EasingStyle.Back, Enum.EasingDirection.In), { Position = UDim2.new(1, 0, 2, 0) }):Play()
+            task.wait(SLIDE)
+            gui.Enabled = false
+        end)
+        function H.cancel() H.dead = true; pcall(function() gui.Enabled = false end) end
+        return H
     end
 
     local W_ = {}
@@ -10557,16 +10711,15 @@ Features.wheel = (function()
         if st.spinning then return false, "The wheel is already spinning." end
         local pool = buildPool()
         if #pool == 0 then
-            st.status, st.kind = "Nothing to put on the wheel. Check the contents and the leave-out list (or the game's data isn't available in this place).", "warn"
+            st.status, st.kind = "Nothing to put on the wheel. Check the contents and the blacklist.", "warn"
+            if W.Source == "Items" and #catalog().Items == 0 then
+                st.status = "The item list is only available during a match. It's remembered once the script has run in one, and then works here."
+            end
             if not auto then toast(st.status, "ng") end
             return false, st.status
         end
         local mod = controller()
-        if not mod or type(mod.play) ~= "function" then
-            st.status, st.kind = "Couldn't load the game's Gigi wheel controller.", "warn"
-            if not auto then toast(st.status, "ng") end
-            return false, st.status
-        end
+        local native = not (mod and type(mod.play) == "function")      -- no GigiWheelController (the Lobby): the built-in wheel plays instead
         if not ensureGui() then
             st.status, st.kind = "Couldn't find or build the wheel's GUI.", "warn"
             if not auto then toast(st.status, "ng") end
@@ -10574,22 +10727,30 @@ Features.wheel = (function()
         end
         local slots = compose(pool)
         local idx, note = chooseWinner(slots, pool)
-        local keys = {}
-        for i, e in ipairs(slots) do keys[i] = e.key end
-        applyConfig(mod)
         st.spinning = true
         st.last = "Spinning..."
         st.status, st.kind = note or "Spinning!", note and "warn" or "info"
         st.musicFailed = false
-        task.spawn(mod.play, { Entries = keys, WinningIndex = idx })      -- runs until the game's first wait, by which point it has filled the slices
-        decorate(slots)
-        startMusic()
+        local total, landAt
+        if native then
+            decorate(slots)
+            st.native = nativePlay(wheelFrame(), idx)
+            total, landAt = st.native.total, st.native.landAt
+            startMusic()
+        else
+            local keys = {}
+            for i, e in ipairs(slots) do keys[i] = e.key end
+            applyConfig(mod)
+            task.spawn(mod.play, { Entries = keys, WinningIndex = idx })      -- runs until the game's first wait, by which point it has filled the slices
+            decorate(slots)
+            startMusic()
+            task.delay(0.05, function() if st.spinning then decorate(slots) end end)
+            task.delay(0.25, function() if st.spinning then decorate(slots) end end)
+            total = tonumber(try(function() return mod.getSequenceDuration() end)) or (W.SpinTime + 4)
+            landAt = tonumber(try(function() return mod.getSpinEndOffset() end)) or (total - 2)
+        end
         if st.musicFailed then st.status, st.kind = "Spinning! (Couldn't start Gigi's music here.)", "warn" end
-        task.delay(0.05, function() if st.spinning then decorate(slots) end end)
-        task.delay(0.25, function() if st.spinning then decorate(slots) end end)
         local winner = slots[idx]
-        local total = tonumber(try(function() return mod.getSequenceDuration() end)) or (W.SpinTime + 4)
-        local landAt = tonumber(try(function() return mod.getSpinEndOffset() end)) or (total - 2)
         task.delay(landAt, function()
             local nm = winner.name ~= "" and winner.name or "the picture"
             st.last = nm
@@ -10600,13 +10761,15 @@ Features.wheel = (function()
     end
     function W_.cancel()
         local mod = controller()
-        if mod and type(mod.cancel) == "function" then pcall(mod.cancel) end
+        if st.native then st.native.cancel()
+        elseif mod and type(mod.cancel) == "function" then pcall(mod.cancel) end
         finish()
     end
     function W_.unload()
         W.AutoOn = false
         pcall(W_.cancel)
     end
+    task.delay(6, function() if alive then pcall(catalog) end end)      -- in a match this saves the item list for the Lobby
     task.spawn(function()
         while alive do
             task.wait(0.5)
@@ -10628,7 +10791,6 @@ Features.wheel = (function()
         local contents = { dd("Wheel Contents", "Source", SOURCES, function() refreshPage() end) }
         if W.Source == "Toons" then
             contents[#contents + 1] = dd("Which Toons", "Pool", TOON_POOLS)
-            contents[#contents + 1] = dd("Toon Picture", "ToonPic", PICS)
         elseif W.Source == "Trinkets" then
             if W.Pool ~= TRINKET_POOLS[1] and W.Pool ~= TRINKET_POOLS[2] then W.Pool = TRINKET_POOLS[1] end
             contents[#contents + 1] = dd("Which Trinkets", "Pool", TRINKET_POOLS)
@@ -10740,7 +10902,6 @@ Features.wheel = (function()
         if not table.find(MODES, W.Mode) then W.Mode = "Weighted" end
         if not table.find(DISPLAYS, W.Display) then W.Display = "Images" end
         if not table.find(WINNERS, W.Winner) then W.Winner = "Random" end
-        if not table.find(PICS, W.ToonPic) then W.ToonPic = "Render" end
         W.SpinTime, W.Turns = math.clamp(W.SpinTime, 1, 15), math.clamp(W.Turns, 1, 12)
         W.Pulses, W.Pop = math.clamp(W.Pulses, 1, 8), math.clamp(W.Pop, 1, 1.6)
         W.AutoEvery = math.clamp(W.AutoEvery, 3, 120)
@@ -10749,6 +10910,7 @@ Features.wheel = (function()
 end)()
 UI.hints["Different Entries On The Wheel"] = "How many different things are on the 16 slices. Fewer means more repeats, like Gigi's real wheel."
 UI.hints["Blacklist Preset"] = UI.hints["Blacklist Preset"] or "Fills the blacklist in one go."
+UI.hints["Custom Box Time"] = "Turn on to choose how long Toon chat boxes stay (including Roleplay Mode's, which only get shorter)."
 UI.hints["Gigi's Ability Music"] = "Plays the music Gigi's real ability plays while the wheel is out, and stops it when the wheel goes away."
 UI.hints["Wheel Contents"] = "What goes on the wheel: items, Toons, Twisteds, trinkets, or your own list."
 UI.hints["Picking"] = "Weighted: common things repeat more. Normal: the slices are shared out evenly."
@@ -17148,6 +17310,7 @@ Features.switches = {
             AutoDefault = Auto.Default, AutoCircle = Auto.Circle, AutoTreadmill = Auto.Treadmill, AutoSwimmy = Auto.Swimmy, AutoInstant = Auto.Instant,
             Pursuer = pc.Enabled, MoreSkillChecks = Fun.Enabled, Blotspeak = Fun.Blot.Enabled, ChaseQuit = Auto.ChaseQuit, Ctrllock = Fun.Ctrl.On,
             ToonChatBoxes = Fun.TChat.Enabled, ToonChatSounds = Fun.TChat.Sounds, ToonChatRoleplay = Fun.TChat.RPStyle,
+            ToonChatCustomTime = Fun.TChat.CustomTime, ToonChatByLength = Fun.TChat.ByLength, ToonChatTime = Fun.TChat.Time,
             HideDisplayNames = Fun.Names.HideDisplay, HideTitles = Fun.Names.HideTitle, HideUsernames = Fun.Names.HideUser, ToonNamesAboveHeads = Fun.Names.ToonUser,
             ToonChatColors = Fun.Names.ChatColor, ToonChatNames = Fun.Names.ChatName, DuplicatesBySkin = Fun.Names.DupSkin, DuplicatesByNumber = Fun.Names.DupNum,
             AutoAbility = Auto.Ability.On, AutoAbilityCustom = Auto.Ability.Custom, AutoAbilityAll = Auto.Ability.All,
@@ -17186,6 +17349,9 @@ Features.switches = {
         if has("Ctrllock") then Fun.Ctrl.Set(d.Ctrllock) end
         if has("ToonChatSounds") then Fun.TChat.SetSounds(d.ToonChatSounds) end
         if has("ToonChatRoleplay") then Fun.TChat.SetRP(d.ToonChatRoleplay) end
+        if has("ToonChatCustomTime") then Fun.TChat.SetCustomTime(d.ToonChatCustomTime) end
+        if has("ToonChatByLength") then Fun.TChat.SetByLength(d.ToonChatByLength) end
+        if type(d.ToonChatTime) == "number" and d.ToonChatTime == d.ToonChatTime then Fun.TChat.SetTime(d.ToonChatTime) end
         if has("ToonChatBoxes") then Fun.TChat.Set(d.ToonChatBoxes) end
         for k, key in pairs({ HideDisplayNames = "HideDisplay", HideTitles = "HideTitle", HideUsernames = "HideUser", ToonNamesAboveHeads = "ToonUser",
             ToonChatColors = "ChatColor", ToonChatNames = "ChatName", DuplicatesBySkin = "DupSkin", DuplicatesByNumber = "DupNum" }) do
@@ -17236,7 +17402,7 @@ local ESP_GROUPS = {
     ["Twisted Blot's Hands"] = { g = "Hazards", r = "Blot's Hands" },
     ["Twisted Razzle & Dazzle's Vines"] = { g = "Hazards", r = "Razzle's Vines" },   -- the full name is 156px wide in some skins, the rail text area is 148px
     ["Ichor Puddles"] = { g = "Hazards" },
-    ["Ichor And Ambrosia Flasks"] = { g = "Items", r = "Flasks" },
+    ["Ichor And Ambrosia Flasks"] = { g = "Objects", r = "Flasks" },
     ["Twisted Astro's Hallucinations"] = { g = "Hazards", r = "Hallucinations" },   -- the full name is too wide for the rail
 }
 local SKILL_GROUPS = {
