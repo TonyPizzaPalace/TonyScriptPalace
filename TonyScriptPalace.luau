@@ -11234,7 +11234,8 @@ Features.tele = (function()
         Jump = { On = false, Power = 10 },                -- Power is a jump HEIGHT in studs: this game uses JumpHeight (10), not JumpPower
         Spin = { On = false, Speed = 20 },
         AutoElevator = false,                             -- panic mode starts -> real elevator
-        AutoFake = false,                                 -- the elevator opens / the floor starts -> fake elevator
+        AutoFake = false,                                 -- the elevator has opened, then closed with you outside it -> fake elevator
+        Gap = 3,                                          -- least seconds between automatic teleports (panic, fake elevator, safety)
         Safety = { On = false, Mode = "Distance In Studs", Studs = 20, Extra = 12, SkipSpared = true },
     }
     local SAFETY_MODES = { "Distance In Studs", "Twisted's Kill Radius" }
@@ -11350,9 +11351,11 @@ Features.tele = (function()
         end
         return spot
     end
+    local lastTp = -100
     local function tpTo(spot)
         local _, hrp, hum = me()
         if not hrp then return false end
+        lastTp = os.clock()
         spot = groundAt(spot)
         local up = hrp.Size.Y / 2 + hum.HipHeight + 0.5
         pcall(function()
@@ -11372,6 +11375,7 @@ Features.tele = (function()
             local _, hrp = me()
             if not hrp then return false, "you have no character right now" end
             if (hrp.Position - spot).Magnitude < 14 then return true, info end
+            task.wait(1.2)          -- pulled back: pause before trying again, instead of sending yourself straight back
         end
         return false, "the game keeps pulling you back"
     end
@@ -11384,6 +11388,10 @@ Features.tele = (function()
             while busy and os.clock() - t0 < 3 do task.wait(0.1) end
             if busy then return end
             busy = true
+            if why ~= "Manual" then          -- automatic teleports keep at least T.Gap seconds apart (your own button presses never wait)
+                local wait = T.Gap - (os.clock() - lastTp)
+                if wait > 0 then task.wait(wait) end
+            end
             local getSpot = kind == "elevator" and realElevatorSpot or function() return fakeSpot(kind == "fake" and why == "Manual") end
             local okCall, ok, info = pcall(goVerified, getSpot)
             busy = false
@@ -11580,7 +11588,7 @@ Features.tele = (function()
     end
 
     -- ------------------------------------------------------------ Auto Teleport (panic -> elevator, floor start -> fake elevator)
-    local ap = { init = false, panic = false, opened = false, active = false, armed = false, t0 = 0, lastArm = -100 }
+    local ap = { init = false, panic = false, opened = false, active = false, armed = false, t0 = 0, lastArm = -100, closedAt = nil }
     local function autoTick()
         local now = os.clock()
         local panic, opened, active = infoVal("Panic") == true, elevatorOpened(), infoVal("FloorActive") == true
@@ -11593,8 +11601,8 @@ Features.tele = (function()
                 else teleport("elevator", "panic mode started") end
             end
             if T.AutoFake and not panic and ((opened and not ap.opened) or (active and not ap.active)) and now - ap.lastArm > 10 then   -- the elevator also opens when panic mode starts: that isn't a floor start
-                ap.armed, ap.t0, ap.lastArm = true, now, now
-                note("info", "The floor started. Looking for the Labs fake elevator...")
+                ap.armed, ap.t0, ap.lastArm, ap.closedAt = true, now, now, (not opened) and now or nil
+                note("info", opened and "The elevator opened. Waiting for it to close with you outside..." or "The floor started. Waiting for you to be outside the elevator...")
             end
         end
         ap.panic, ap.opened, ap.active = panic, opened, active
@@ -11604,12 +11612,21 @@ Features.tele = (function()
             elseif panic then                                                         -- panic mode wins: stand down
                 ap.armed = false
                 note("info", "Panic mode started, so Auto Teleport To Labs Fake Elevator stood down.")
-            elseif now - ap.t0 > 30 then
+            elseif now - ap.t0 > 180 then
                 ap.armed = false
-                note("warn", "No Labs fake elevator showed up within 30 seconds, so you stayed where you were.")
-            elseif now - ap.t0 > 1.5 and not busy and me() and fakeSpot(false) then      -- 1.5 s to settle, so a panic that is a moment late is still seen
-                ap.armed = false
-                teleport("fake", "the floor started")
+                note("warn", "The elevator never closed with you outside it, so you stayed where you were.")
+            else
+                -- the elevator has to be closed again before anything happens: it opens when the floor starts, and you walk out of it
+                if opened then ap.closedAt = nil elseif not ap.closedAt then ap.closedAt = now end
+                if ap.closedAt then
+                    if now - ap.closedAt > 30 then
+                        ap.armed = false
+                        note("warn", inElevatorStat() and "The elevator closed with you still inside it, so you stayed where you were." or "No Labs fake elevator showed up within 30 seconds of the elevator closing, so you stayed where you were.")
+                    elseif now - ap.closedAt > 1.5 and not busy and me() and not inElevatorStat() and fakeSpot(false) then      -- 1.5 s to settle: so a panic that is a moment late is still seen, and your InElevator stat has caught up
+                        ap.armed = false
+                        teleport("fake", "the elevator closed and you were outside it")
+                    end
+                end
             end
         end
     end
@@ -11700,11 +11717,12 @@ Features.tele = (function()
             end },
         } }
         secs[#secs + 1] = { title = "Auto Teleport", controls = {
-            { t = "text", text = "For when you go AFK and don't want to die. Elevator: when panic mode starts, you're sent to the real elevator. Labs Fake Elevator: when the elevator opens and the floor starts, you're sent to the LabsFakeElevator. This one is exclusive to Labs, and it keeps looking for up to 30 seconds. If there isn't one, you stay where you are. Teleports are checked and retried if the game pulls you back." },
+            { t = "text", text = "For when you go AFK and don't want to die. Elevator: when panic mode starts, you're sent to the real elevator. Labs Fake Elevator: after the elevator opens you're sent to the LabsFakeElevator once it has closed again and you're no longer inside it, not the moment it opens. This one is exclusive to Labs. If there isn't one, you stay where you are. Teleports are checked, and if the game pulls you back they're retried up to twice with a pause in between. Automatic teleports also keep a minimum gap between them (below)." },
             { t = "toggle", text = "Auto Teleport To Elevator", get = function() return T.AutoElevator end,
                 set = function(v) T.setAutoElevator(v); toast(v and "You'll be sent to the elevator when panic mode starts." or "Auto Teleport To Elevator is off.", "info") end },
             { t = "toggle", text = "Auto Teleport To Labs Fake Elevator", get = function() return T.AutoFake end,
-                set = function(v) T.setAutoFake(v); toast(v and "You'll be sent to the Labs fake elevator when the floor starts (Labs only)." or "Auto Teleport To Labs Fake Elevator is off.", "info") end },
+                set = function(v) T.setAutoFake(v); toast(v and "You'll be sent to the Labs fake elevator once the elevator has closed and you're outside it (Labs only)." or "Auto Teleport To Labs Fake Elevator is off.", "info") end },
+            { t = "slider", text = "Minimum Seconds Between Auto Teleports", min = 0, max = 30, dec = 0, step = 1, get = function() return T.Gap end, set = function(v) T.Gap = v end },
             { t = "livetext", get = function() return last.kind, last.text end },
         } }
         local safety = {
@@ -11733,7 +11751,7 @@ Features.tele = (function()
 
     -- saved with configs (the on/off switches are saved by the "switches" entry)
     function T.serialize()
-        return { JumpPower = T.Jump.Power, SpinSpeed = T.Spin.Speed, SafetyMode = T.Safety.Mode, SafetyStuds = T.Safety.Studs, SafetyExtra = T.Safety.Extra, SafetySkipSpared = T.Safety.SkipSpared }
+        return { JumpPower = T.Jump.Power, SpinSpeed = T.Spin.Speed, SafetyMode = T.Safety.Mode, SafetyStuds = T.Safety.Studs, SafetyExtra = T.Safety.Extra, SafetySkipSpared = T.Safety.SkipSpared, TeleportGap = T.Gap }
     end
     function T.apply(d)
         if type(d) ~= "table" then return end
@@ -11743,6 +11761,7 @@ Features.tele = (function()
         T.Safety.Studs = math.clamp(tonumber(d.SafetyStuds) or T.Safety.Studs, 3, 80)
         T.Safety.Extra = math.clamp(tonumber(d.SafetyExtra) or T.Safety.Extra, 0, 60)
         if type(d.SafetySkipSpared) == "boolean" then T.Safety.SkipSpared = d.SafetySkipSpared end
+        T.Gap = math.clamp(tonumber(d.TeleportGap) or T.Gap, 0, 30)
     end
 
     afkSet(true)           -- Anti AFK is on from the start
@@ -11756,7 +11775,8 @@ UI.hints["Teleport To Elevator"] = "Sends you to the elevator right now."
 UI.hints["Teleport To Labs Fake Elevator"] = "Labs only: sends you to the LabsFakeElevator in the current room."
 UI.hints["Anti AFK"] = "Stops Roblox from kicking you for being idle. On by default."
 UI.hints["Auto Teleport To Elevator"] = "Sends you to the elevator the moment panic mode starts."
-UI.hints["Auto Teleport To Labs Fake Elevator"] = "Labs only: sends you to the LabsFakeElevator when the elevator opens and the floor starts."
+UI.hints["Auto Teleport To Labs Fake Elevator"] = "Labs only: sends you to the LabsFakeElevator after the elevator has opened and then closed with you outside it."
+UI.hints["Minimum Seconds Between Auto Teleports"] = "Automatic teleports (panic, the fake elevator, Teleport Safety) wait until this long has passed since your last teleport. Your own Teleport buttons never wait."
 UI.hints["Auto Teleport To Labs Fake Elevator For Safety"] = "Labs only: sends you to the LabsFakeElevator when a Twisted gets too close. Not during panic mode."
 UI.hints["Danger Check"] = "How close is too close: one distance for every Twisted, or each Twisted's own kill radius plus extra studs."
 UI.hints["Enable Jump"] = "Lets you jump. Jump Power is the jump height in studs (the game's own is 10)."
