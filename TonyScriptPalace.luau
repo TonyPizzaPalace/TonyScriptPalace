@@ -3239,7 +3239,7 @@ local Auto = {
     SwimmyRapid = false,        -- keep collecting coins non-stop, SwimmyRapidRate per second
     SwimmyRapidRate = 4,
     ChaseQuit = false,      -- Chase Safety: leave the machine the moment a Twisted is chasing you (even mid skill check)
-    Ability = { On = false, Custom = false, All = false, Spotted = false, Chasing = false, Status = "Off" },   -- Auto Ability. Custom = only when the chosen conditions are met (All = every one of them, otherwise any one)
+    Ability = { On = false, Custom = false, All = false, Spotted = false, Chasing = false, Heal = false, Hurt = false, Status = "Off" },   -- Auto Ability. Custom = only when the chosen conditions are met (All = every one of them, otherwise any one)
     Inspire = { Auto = false, Instant = false, Speed = 3, Delay = 0 },   -- Brusha's paint minigame. Auto = swipe for you, Instant = skip it. Speed is in screen widths per second, Delay in seconds
     Status = "Idle",
 }
@@ -3653,10 +3653,13 @@ do
     -- so nothing is shown; the Auto Ability readout says what the server answered instead.
     local HP
     local aa = { last = 0, busy = false }
+    -- the two Auto Heal conditions (for a Toon whose ability heals): Auto Heal's own trigger, and being hurt. They live in Features.autoitems, which is built later.
+    local function healWatch() local fa = Features.autoitems; return (fa and fa.wouldHeal and fa.wouldHeal()) and true or false end
+    local function hurtNow() local fa = Features.autoitems; return (fa and fa.isHurt and fa.isHurt()) and true or false end
     local function autoAbility()
         local A = Auto.Ability
         local now = os.clock()
-        if A.Custom then chaseWatch() end         -- watched every frame, even on cooldown, so "just spotted" really means just now and not "the cooldown just ended mid-chase"
+        if A.Custom then chaseWatch(); if A.Heal then healWatch() end end         -- watched every frame, even on cooldown, so "just spotted" really means just now and not "the cooldown just ended mid-chase"
         local ch = LP.Character
         if not (ch and ch.Parent == Workspace:FindFirstChild("InGamePlayers")) then A.Status = "Waiting for a round"; return end
         if ch:GetAttribute("HasToggleAbility") == true then A.Status = "Your ability is a toggle, so it is never used automatically"; return end
@@ -3674,6 +3677,8 @@ do
             local picks, hits = 0, 0
             if A.Spotted then picks += 1; if now < w.spottedUntil then hits += 1 end end
             if A.Chasing then picks += 1; if w.n > 0 then hits += 1 end end
+            if A.Heal then picks += 1; if healWatch() then hits += 1 end end
+            if A.Hurt then picks += 1; if hurtNow() then hits += 1 end end
             if picks == 0 then A.Status = "Ready, but no conditions are picked"; return end
             if not ((A.All and hits == picks) or (not A.All and hits > 0)) then A.Status = "Ready, waiting for the conditions"; return end
         end
@@ -8684,13 +8689,38 @@ Features.twistedvis = (function()
         local ok, t = false, nil
         if mod and mod:IsA("ModuleScript") then ok, t = pcall(require, mod) end
         e = { data = (ok and type(t) == "table") and t or false, at = os.clock() }
+        if not e.data then       -- Twisted Dessa and Twisted Dioda (named Twisted<Name>) have no MonsterData entry. Both are Lethals.
+            local nm = m.Name:lower()
+            if nm:find("dessa", 1, true) or nm:find("dioda", 1, true) then e.data = { Lethal = true, FromName = true } end
+        end
         dataCache[m.Name] = e
         return e.data
+    end
+    -- Without MonsterData the numbers can only come from the model. Take an attribute with the stat's exact name, or one that has it in its name
+    -- (DiodaKillRadius style), and Dioda's DiodaStrikeRadius counts as its Kill Radius. Looked up once a second per Twisted.
+    local attrCache = setmetatable({}, { __mode = "k" })
+    local function attrStat(m, key)
+        local a = m:GetAttribute(key)
+        if type(a) == "number" then return a end
+        local c = attrCache[m]
+        if not c then c = {}; attrCache[m] = c end
+        local e = c[key]
+        if e and os.clock() - e.at < 1 then return e.v end
+        local v, want = nil, key:lower()
+        for k, val in pairs(m:GetAttributes()) do
+            if type(val) == "number" then
+                local kl = k:lower()
+                if kl:find(want, 1, true) or (key == "KillRadius" and kl:find("strikeradius", 1, true)) then v = val; break end
+            end
+        end
+        c[key] = { v = v, at = os.clock() }
+        return v
     end
     local function stat(m, key)
         local d = dataFor(m)
         local v = d and d[key]
         if type(v) == "number" then return v end
+        if not d or d.FromName then return attrStat(m, key) end
         local a = m:GetAttribute(key)       -- in case a Twisted ever carries the stat itself
         if type(a) == "number" then return a end
         return nil
@@ -9668,6 +9698,9 @@ local function buildAutomationPage()
                     set = function(o) A.All = (o == "All Of The Ones I Pick"); refreshPage() end }
                 ctl[#ctl + 1] = { t = "toggle", text = "When Immediately Spotted By A Twisted", get = function() return A.Spotted end, set = function(v) A.Spotted = v end }
                 ctl[#ctl + 1] = { t = "toggle", text = "While A Twisted Is Chasing Me", get = function() return A.Chasing end, set = function(v) A.Chasing = v end }
+                ctl[#ctl + 1] = { t = "toggle", text = "When Auto Heal Would Heal", get = function() return A.Heal end, set = function(v) A.Heal = v end }
+                ctl[#ctl + 1] = { t = "toggle", text = "While I'm Hurt", get = function() return A.Hurt end, set = function(v) A.Hurt = v end }
+                ctl[#ctl + 1] = { t = "text", text = "For a Toon whose ability heals you. When Auto Heal Would Heal is true at the moment Auto Heal would use an item: a Twisted too close or you're inside its kill radius, or Squirm's grab nearly out of time. It follows the Auto Heal settings (distance, only while chased, wait, Spared, Heal When) and works even if Auto Heal itself is off. While I'm Hurt is true whenever you're missing health. Pick both and set the conditions to All to heal only when you're hurt and in danger." }
                 ctl[#ctl + 1] = { t = "text", text = "Immediately spotted: the moment a Twisted starts chasing you (only stays true for about a second). While chasing: for as long as a Twisted is still chasing you and hasn't lost interest. If you pick nothing, it waits forever and never fires." }
             end
             ctl[#ctl + 1] = { t = "readout", text = "Auto Ability", get = function() return A.Status end }
@@ -10212,6 +10245,34 @@ Features.autoitems = (function()
     function A.setUse(v) A.Use.On = v and true or false; use.status = A.Use.On and "On" or "Off" end
     function A.setHeal(v) A.Heal.On = v and true or false; heal.cool = 0; heal.since, heal.lastHP, heal.hurtAt = nil, nil, -100 end
     function A.setEscape(v) A.Escape.On = v and true or false; sq.nextAt = 0; sq.status, sq.kind = A.Escape.On and "On. Waiting for Squirm to grab you." or "Off", "info" end
+    -- Auto Ability asks these. wouldHeal: is Auto Heal's trigger true right now? Same rules (a Twisted too close or in its kill radius, or Squirm's grab nearly out of
+    -- time, only while chased, not while Spared, the wait is over, and your "Heal When" setting). It works whether or not Auto Heal itself is switched on, and keeps
+    -- its own wait timer, since Auto Heal's only runs while it is on.
+    local dg = { since = nil, hurtAt = -100, lastHP = nil, at = -1, result = false }
+    function A.wouldHeal()
+        local now = os.clock()
+        if now - dg.at < 0.05 then return dg.result end
+        dg.at, dg.result = now, false
+        local H = A.Heal
+        local ch, hum, hrp = myChar()
+        if not ch then dg.since = nil; return false end
+        local best, over = scan(ch, hrp)
+        local bonus = math.max(tonumber(ch:GetAttribute("BonusHearts")) or 0, 0)
+        local hpNow = hum.Health + bonus
+        if dg.lastHP and hpNow < dg.lastHP - 0.001 then dg.hurtAt = now end
+        dg.lastHP = hpNow
+        if (H.SkipSpared and isSpared(ch)) or not (best and over <= 0) then dg.since = nil; return false end
+        dg.since = dg.since or now
+        if not best.secs and now - math.max(dg.since, dg.hurtAt) < H.Delay then return false end
+        local total = hum.Health + bonus + math.max(tonumber(ch:GetAttribute("ShieldHearts")) or 0, 0)
+        if H.When == WHENS[2] and total > 1.001 then return false end
+        dg.result = true
+        return true
+    end
+    function A.isHurt()
+        local ch, hum = myChar()
+        return ch ~= nil and hum ~= nil and hum.Health < hum.MaxHealth - 0.001
+    end
     function A.unload() A.Use.On = false; A.Heal.On = false; A.Escape.On = false end
 
     function A.sections()
@@ -10393,6 +10454,8 @@ UI.hints["2nd Choice"] = "Used when the 1st choice isn't available. Picking an i
 UI.hints["3rd Choice"] = "Used when neither of the first two is available."
 UI.hints["Include Extra Heart"] = "Lets Auto Heal use Extra Hearts too (a bonus heart that absorbs your next hit). It's ranked in the Heal Priority list below."
 UI.hints["Use Extra Hearts Until I Have This Many Bonus Hearts"] = "Stops Auto Heal from stacking more Extra Hearts than this."
+UI.hints["When Auto Heal Would Heal"] = "True when Auto Heal's trigger is met: a Twisted too close or you're inside its kill radius, or Squirm's grab nearly out of time. Uses the Auto Heal settings, even if Auto Heal is off."
+UI.hints["While I'm Hurt"] = "True whenever you're missing health."
 UI.hints["Only Heal While A Twisted Is Chasing Me"] = "Auto Heal stays quiet unless the game says a Twisted is chasing you. Squirm's grab, Blot's hands and Connie Machines still count."
 UI.hints["Wait Before Healing (Seconds)"] = "A Twisted has to stay close this long before you're healed, and the wait starts over whenever you lose health. Squirm's grab never waits."
 UI.hints["Warn Me When I Have Nothing To Heal With"] = "Shows a message when a Twisted is close, you're hurt, and you have no healing item left. Off by default."
@@ -17536,7 +17599,7 @@ Features.switches = {
             HideDisplayNames = Fun.Names.HideDisplay, HideTitles = Fun.Names.HideTitle, HideUsernames = Fun.Names.HideUser, ToonNamesAboveHeads = Fun.Names.ToonUser,
             ToonChatColors = Fun.Names.ChatColor, ToonChatNames = Fun.Names.ChatName, DuplicatesBySkin = Fun.Names.DupSkin, DuplicatesByNumber = Fun.Names.DupNum,
             AutoAbility = Auto.Ability.On, AutoAbilityCustom = Auto.Ability.Custom, AutoAbilityAll = Auto.Ability.All,
-            AutoAbilitySpotted = Auto.Ability.Spotted, AutoAbilityChasing = Auto.Ability.Chasing,
+            AutoAbilitySpotted = Auto.Ability.Spotted, AutoAbilityChasing = Auto.Ability.Chasing, AutoAbilityHeal = Auto.Ability.Heal, AutoAbilityHurt = Auto.Ability.Hurt,
             AutoInspire = Auto.Inspire.Auto, InstantInspire = Auto.Inspire.Instant, AutoRevive = Auto.Revive.Auto,
             AntiAfk = Features.tele.AntiAfk, AutoTeleportElevator = Features.tele.AutoElevator, AutoTeleportFake = Features.tele.AutoFake,
             TeleportSafety = Features.tele.Safety.On,
@@ -17580,7 +17643,7 @@ Features.switches = {
             ToonChatColors = "ChatColor", ToonChatNames = "ChatName", DuplicatesBySkin = "DupSkin", DuplicatesByNumber = "DupNum" }) do
             if has(k) then Fun.Names.Set(key, d[k]) end
         end
-        for k, key in pairs({ AutoAbility = "On", AutoAbilityCustom = "Custom", AutoAbilityAll = "All", AutoAbilitySpotted = "Spotted", AutoAbilityChasing = "Chasing" }) do
+        for k, key in pairs({ AutoAbility = "On", AutoAbilityCustom = "Custom", AutoAbilityAll = "All", AutoAbilitySpotted = "Spotted", AutoAbilityChasing = "Chasing", AutoAbilityHeal = "Heal", AutoAbilityHurt = "Hurt" }) do
             if has(k) then Auto.Ability[key] = d[k] end
         end
         if has("AutoInspire") then Auto.Inspire.Auto = d.AutoInspire end
