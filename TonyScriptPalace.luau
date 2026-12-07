@@ -8676,16 +8676,21 @@ Features.twistedvis = (function()
         local ch = LP.Character
         return v == LP or v == ch or (ch ~= nil and v:IsDescendantOf(ch)) or v.Name == LP.Name
     end
-    -- Twisted Dessa and Twisted Dioda don't use the Chasing flag (it stays false while they hunt). They keep what they're doing in <Name>Mode (Dessa shows
-    -- "Hunting"; Dioda shows "Stalking" while it follows) and who they're after in <Name>Subject, which is a player's username.
+    -- Twisted Dessa and Twisted Dioda don't use the Chasing flag (it stays false while they hunt). They keep what they're doing in <Name>Mode and who they're
+    -- after in <Name>Subject, which is a player's username. Watching Dessa: while you are her subject your ChaseCount is 1, in the modes Hunting, Staring,
+    -- Crouching and Lunging; Laughing and Staggered come after an attack. Dioda has been seen Stalking and Prowling (Stalking is the one that follows you).
     local function huntsMe(m)
         local nm = m.Name:lower()
         local base = nm:find("dessa", 1, true) and "Dessa" or (nm:find("dioda", 1, true) and "Dioda") or nil
         if not base then return false end
         local subj, mode = m:GetAttribute(base .. "Subject"), m:GetAttribute(base .. "Mode")
         if type(subj) ~= "string" or type(mode) ~= "string" then return false end
+        if subj ~= LP.Name and subj ~= LP.DisplayName then return false end
         local ml = mode:lower()
-        return (subj == LP.Name or subj == LP.DisplayName) and (ml:find("hunt", 1, true) ~= nil or ml:find("chas", 1, true) ~= nil)
+        for _, w in ipairs({ "hunt", "stare", "staring", "crouch", "lung", "chas", "stalk" }) do
+            if ml:find(w, 1, true) then return true end
+        end
+        return false
     end
     local function isChasingMe(m)
         if huntsMe(m) then return true end
