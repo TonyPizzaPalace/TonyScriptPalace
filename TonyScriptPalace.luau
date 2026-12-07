@@ -9767,7 +9767,7 @@ Features.automation = {
 --     ReplicatedStorage.Events.ItemEvent:InvokeServer(Character, Character.Inventory.SlotN, nil)
 -- Auto Heal watches the Twisteds like Teleport Safety does (a distance in studs, or each Twisted's Kill Radius plus extra studs) and uses a healing item
 -- (Bandage, Health Kit and, if switched on, Extra Heart, in the order you rank them) when one gets too close or you are inside its Kill Radius.
--- It does nothing while you have the Spared buff (DebuffConfig.DessaSpared, a StringValue on your Character that the HUD shows). Twisteds that can't
+-- It does nothing while you have the Spared buff (the Character attribute DessaSpared, which the HUD shows as a buff). Twisteds that can't
 -- hurt you right now are skipped:
 --   lethal ones (MonsterData.Lethal, plus Dioda by name since the two new Lethals have no MonsterData), Dessa, Connie, Blot himself (his hands still count),
 --   Glisten / Gourdy until enraged (GlistenActivated / AngryAnimPlayed), Waxwell until Dessa lets him attack (SuppressChasingUntilActivated), and
@@ -9784,7 +9784,7 @@ Features.autoitems = (function()
     local A = {
         Use  = { On = false, Delay = 0.35, KeepHeals = true, Black = {}, Preset = "None" },
         Heal = { On = false, Mode = "Distance In Studs", Studs = 25, Extra = 12, When = "I'm Hurt",
-                 Order = { "Bandage", "HealthKit", "ExtraHeart" }, UseExtraHeart = false, ExtraKeep = 1, SkipSpared = true, SquirmLeft = 1.0,
+                 Order = { "Bandage", "HealthKit", "ExtraHeart" }, UseExtraHeart = false, ExtraKeep = 1, SkipSpared = true, SquirmLeft = 1.0, WarnEmpty = false,
                  Connie = true, ConnieStuds = 20, Always = "", Never = "" },
         Escape = { On = false, Style = "Instant (Fastest The Server Allows)", Rate = 10 },
     }
@@ -10027,17 +10027,11 @@ Features.autoitems = (function()
         end
         return sq.dur - (now - sq.at)
     end
-    local function isSpared(ch)         -- the Spared buff is a StringValue named DessaSpared on your Character (that is what the HUD shows)
-        for _, c in ipairs(ch:GetChildren()) do
-            if c:IsA("StringValue") then
-                local dt = c:FindFirstChild("DebuffType")
-                if c.Name:find("Spared", 1, true) or (dt and dt:IsA("StringValue") and dt.Value:find("Spared", 1, true)) then
-                    local exp = tonumber(c:GetAttribute("ExpiresAt"))
-                    if not exp or exp > Workspace:GetServerTimeNow() then return true end
-                end
-            end
-        end
-        return false
+    local function isSpared(ch)         -- Spared is the Character attribute DessaSpared == true (StatusEffectTracker.refreshSpared draws the HUD buff from it).
+        if ch:GetAttribute("DessaSpared") ~= true then return false end
+        local exp = ch:GetAttribute("DessaSparedExpiresAt")      -- server time; the HUD ignores it when it has already passed, so allow a little slack for a stale flag
+        if type(exp) == "number" and Workspace:GetServerTimeNow() > exp + 2 then return false end
+        return true
     end
 
     -- the thing closest to being "too close": { name, dist, limit, inside / secs }, and how far over the line it is (<= 0 means too close).
@@ -10138,8 +10132,12 @@ Features.autoitems = (function()
         local now = os.clock()
         if not pick then
             if not hurt then heal.status, heal.kind = best.name .. " is close, but you're at full health.", "safe"; return end
-            heal.status, heal.kind = best.name .. " is close, but you have nothing to heal with.", "warn"
-            if now - heal.notified > 20 then heal.notified = now; toast(best.name .. " is close and you have nothing to heal with.", "ng") end
+            if H.WarnEmpty then
+                heal.status, heal.kind = best.name .. " is close, but you have nothing to heal with.", "warn"
+                if now - heal.notified > 20 then heal.notified = now; toast(best.name .. " is close and you have nothing to heal with.", "ng") end
+            else
+                heal.status, heal.kind = "Watching. You have nothing to heal with.", "info"
+            end
             return
         end
         if heal.busy or now < heal.cool then return end
@@ -10221,6 +10219,7 @@ Features.autoitems = (function()
         for _, c in ipairs({
             { t = "dropdown", text = "Heal When", get = function() return H.When end, options = function() return WHENS end, set = function(o) H.When = o end },
             { t = "toggle", text = "Don't Heal While Spared", get = function() return H.SkipSpared end, set = function(v) H.SkipSpared = v end },
+            { t = "toggle", text = "Warn Me When I Have Nothing To Heal With", get = function() return H.WarnEmpty end, set = function(v) H.WarnEmpty = v end },
             { t = "slider", text = "Heal Squirm's Grab When This Many Seconds Are Left", min = 0.3, max = 3.5, dec = 1, step = 0.1, get = function() return H.SquirmLeft end, set = function(v) H.SquirmLeft = v end },
             { t = "toggle", text = "Include Extra Heart", get = function() return H.UseExtraHeart end, set = function(v) H.UseExtraHeart = v; refreshPage() end },
             { t = "text", text = "Heal Priority: the first item in this list that you have, and that can be used right now, is the one used. Bandages and Health Kits need you to be hurt. An Extra Heart adds a bonus heart, so it can be used at full health too. It's skipped unless Include Extra Heart is on." },
@@ -10313,7 +10312,7 @@ Features.autoitems = (function()
         table.sort(black)
         return { UseDelay = A.Use.Delay, KeepHeals = A.Use.KeepHeals, Blacklist = black, BlacklistPreset = A.Use.Preset,
             Heal = { Mode = A.Heal.Mode, Studs = A.Heal.Studs, Extra = A.Heal.Extra, When = A.Heal.When, Order = { A.Heal.Order[1], A.Heal.Order[2], A.Heal.Order[3] },
-                UseExtraHeart = A.Heal.UseExtraHeart, ExtraKeep = A.Heal.ExtraKeep, SkipSpared = A.Heal.SkipSpared, SquirmLeft = A.Heal.SquirmLeft,
+                UseExtraHeart = A.Heal.UseExtraHeart, ExtraKeep = A.Heal.ExtraKeep, SkipSpared = A.Heal.SkipSpared, SquirmLeft = A.Heal.SquirmLeft, WarnEmpty = A.Heal.WarnEmpty,
                 Connie = A.Heal.Connie, ConnieStuds = A.Heal.ConnieStuds, Always = A.Heal.Always, Never = A.Heal.Never },
             Escape = { Style = A.Escape.Style, Rate = A.Escape.Rate } }
     end
@@ -10345,6 +10344,7 @@ Features.autoitems = (function()
         elseif h.Priority == "Bandages First" then H.Order = { "Bandage", "HealthKit", "ExtraHeart" } end
         if type(h.UseExtraHeart) == "boolean" then H.UseExtraHeart = h.UseExtraHeart end
         if type(h.SkipSpared) == "boolean" then H.SkipSpared = h.SkipSpared end
+        if type(h.WarnEmpty) == "boolean" then H.WarnEmpty = h.WarnEmpty end
         H.ExtraKeep = math.clamp(math.floor(tonumber(h.ExtraKeep) or H.ExtraKeep), 1, 5)
         H.SquirmLeft = math.clamp(tonumber(h.SquirmLeft) or H.SquirmLeft, 0.3, 3.5)
         H.Studs = math.clamp(tonumber(h.Studs) or H.Studs, 3, 80)
@@ -10366,6 +10366,7 @@ UI.hints["2nd Choice"] = "Used when the 1st choice isn't available. Picking an i
 UI.hints["3rd Choice"] = "Used when neither of the first two is available."
 UI.hints["Include Extra Heart"] = "Lets Auto Heal use Extra Hearts too (a bonus heart that absorbs your next hit). It's ranked in the Heal Priority list below."
 UI.hints["Use Extra Hearts Until I Have This Many Bonus Hearts"] = "Stops Auto Heal from stacking more Extra Hearts than this."
+UI.hints["Warn Me When I Have Nothing To Heal With"] = "Shows a message when a Twisted is close, you're hurt, and you have no healing item left. Off by default."
 UI.hints["Don't Heal While Spared"] = "The Spared buff means nothing can hurt you until it runs out, so there's nothing to heal for."
 UI.hints["Heal Squirm's Grab When This Many Seconds Are Left"] = "Squirm's grab lasts 4 seconds and hurts you if it runs out. Auto Heal waits until this many seconds are left."
 UI.hints["Auto Escape Twisted Squirm"] = "Presses left and right for you when Squirm grabs you, so you get free before the time runs out."
@@ -11405,17 +11406,11 @@ Features.tele = (function()
     end
 
     local sf = { cool = 0, notified = -100, state = "Off", kind = "info", close = nil }
-    local function isSpared(ch)         -- the Spared buff: a StringValue named DessaSpared on your Character (what the HUD shows). Nothing targets you while it lasts.
-        for _, c in ipairs(ch:GetChildren()) do
-            if c:IsA("StringValue") then
-                local dt = c:FindFirstChild("DebuffType")
-                if c.Name:find("Spared", 1, true) or (dt and dt:IsA("StringValue") and dt.Value:find("Spared", 1, true)) then
-                    local exp = tonumber(c:GetAttribute("ExpiresAt"))
-                    if not exp or exp > Workspace:GetServerTimeNow() then return true end
-                end
-            end
-        end
-        return false
+    local function isSpared(ch)         -- Spared is the Character attribute DessaSpared == true (StatusEffectTracker.refreshSpared draws the HUD buff from it).
+        if ch:GetAttribute("DessaSpared") ~= true then return false end
+        local exp = ch:GetAttribute("DessaSparedExpiresAt")      -- server time; the HUD ignores it when it has already passed, so allow a little slack for a stale flag
+        if type(exp) == "number" and Workspace:GetServerTimeNow() > exp + 2 then return false end
+        return true
     end
     local function safetyTick()
         local S = T.Safety
