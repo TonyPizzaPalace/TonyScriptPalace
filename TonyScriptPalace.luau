@@ -9773,6 +9773,9 @@ Features.automation = {
 --   Glisten / Gourdy until enraged (GlistenActivated / AngryAnimPlayed), Waxwell until Dessa lets him attack (SuppressChasingUntilActivated), and
 --   Rodger / Razzle & Dazzle / Astro until they are awake (Chasing, Attacking or BeamActive). Those last three are guesses from what a Twisted shows,
 --   so there are Always / Never lists.
+-- Auto Heal only runs while a Twisted is really chasing you (the game's ChaseCount on your player, minus the one the Pursuer feature adds), apart from
+--   Squirm's grab, Blot's hands and Connie Machines, which aren't chases. It also waits a moment before healing: a Twisted has to stay close for
+--   the whole wait, and the wait starts over whenever you lose health, so getting hurt on purpose doesn't get you healed straight away.
 -- Squirm is timed instead of measured: the server sets the Character attribute GrabbedBySquirm while he holds you and ends the grab after
 --   TwistedSquirmConfig.GRAB.MAX_DURATION (4 seconds), which costs a heart. Auto Heal heals when the grab is nearly out of time. Auto Escape sends the
 --   game's own struggle call, Events.TwistedSquirmGrab:FireServer("Struggle", "left" | "right"). The server accepts the two sides only when they
@@ -9784,7 +9787,7 @@ Features.autoitems = (function()
     local A = {
         Use  = { On = false, Delay = 0.35, KeepHeals = true, Black = {}, Preset = "None" },
         Heal = { On = false, Mode = "Distance In Studs", Studs = 25, Extra = 12, When = "I'm Hurt",
-                 Order = { "Bandage", "HealthKit", "ExtraHeart" }, UseExtraHeart = false, ExtraKeep = 1, SkipSpared = true, SquirmLeft = 1.0, WarnEmpty = false,
+                 Order = { "Bandage", "HealthKit", "ExtraHeart" }, UseExtraHeart = false, ExtraKeep = 1, SkipSpared = true, SquirmLeft = 1.0, WarnEmpty = false, OnlyChased = true, Delay = 0.75,
                  Connie = true, ConnieStuds = 20, Always = "", Never = "" },
         Escape = { On = false, Style = "Instant (Fastest The Server Allows)", Rate = 10 },
     }
@@ -9798,7 +9801,7 @@ Features.autoitems = (function()
         return item == "Bandage" or item == "HealthKit" or (item == "ExtraHeart" and A.Heal.UseExtraHeart)
     end
     local use  = { status = "Off", kind = "info", last = 0, busy = false, fails = {} }
-    local heal = { status = "Off", kind = "info", cool = 0, busy = false, close = nil, notified = -100 }
+    local heal = { status = "Off", kind = "info", cool = 0, busy = false, close = nil, notified = -100, since = nil, hurtAt = -100, lastHP = nil }
     local sq   = { id = nil, at = 0, dur = 4, evAt = nil, endedAt = nil, remote = nil, hooked = false, pct = nil, side = nil, nextAt = 0, sent = 0,
                    status = "Off", kind = "info", last = "None yet" }
 
@@ -10036,8 +10039,15 @@ Features.autoitems = (function()
 
     -- the thing closest to being "too close": { name, dist, limit, inside / secs }, and how far over the line it is (<= 0 means too close).
     -- Being inside a Twisted's Kill Radius always counts, even when that is further than the distance you picked.
+    local function chasedNow()          -- the game's own count of Twisteds chasing you, without the +1 the Pursuer feature adds to it
+        local n = tonumber(LP:GetAttribute("ChaseCount")) or 0
+        local ok, fake = pcall(function() return Features.pursuer and Features.pursuer.counted and Features.pursuer.counted() end)
+        if ok and fake then n -= 1 end
+        return n > 0
+    end
     local function scan(ch, hrp)
         local H = A.Heal
+        local chased = chasedNow()
         local best, bestOver
         local function consider(name, d, limit, inside)
             local over = d - limit
@@ -10051,7 +10061,7 @@ Features.autoitems = (function()
                 if m:IsA("Model") then
                     local base = norm(m.Name)
                     if base == "blott" then blot = m end
-                    if base ~= "squirm" and not whyIgnored(m, base, ch) then      -- Squirm is timed instead (below)
+                    if base ~= "squirm" and (chased or not H.OnlyChased) and not whyIgnored(m, base, ch) then      -- Squirm is timed instead (below)
                         local r = rootOf(m)
                         if r then
                             local d = (r.Position - hrp.Position).Magnitude
@@ -10107,13 +10117,27 @@ Features.autoitems = (function()
         if not ch then heal.close = nil; heal.status, heal.kind = H.On and "Waiting for you to have a character." or "Off", "info"; return end
         local best, over = scan(ch, hrp)
         heal.close = best
+        local now = os.clock()
+        local hpNow = hum.Health + math.max(tonumber(ch:GetAttribute("BonusHearts")) or 0, 0)
+        if heal.lastHP and hpNow < heal.lastHP - 0.001 then heal.hurtAt = now end       -- you lost health: the wait starts over
+        heal.lastHP = hpNow
         if not H.On then heal.status, heal.kind = "Off", "info"; return end
-        if H.SkipSpared and isSpared(ch) then heal.status, heal.kind = "Spared: nothing can hurt you right now, so Auto Heal is waiting.", "safe"; return end
+        if H.SkipSpared and isSpared(ch) then heal.since = nil; heal.status, heal.kind = "Spared: nothing can hurt you right now, so Auto Heal is waiting.", "safe"; return end
         if not (best and over <= 0) then
+            heal.since = nil
             if best and best.secs then heal.status = string.format("Squirm is holding you (%.1fs left). Healing at %.1fs.", best.dist, best.limit)
+            elseif H.OnlyChased and not chasedNow() then heal.status = "Not being chased, so Auto Heal is waiting."
             else heal.status = "Watching. Nothing dangerous is close." end
             heal.kind = "safe"
             return
+        end
+        heal.since = heal.since or now
+        if not best.secs then            -- Squirm's grab is on a timer, so it never waits. Anything else has to stay close for the whole wait.
+            local waited = now - math.max(heal.since, heal.hurtAt)
+            if waited < H.Delay then
+                heal.status, heal.kind = string.format("%s is close. Waiting %.1fs to see if it stays close.", best.name, H.Delay - waited), "safe"
+                return
+            end
         end
         local hurt = hum.Health < hum.MaxHealth - 0.001
         local bonus = math.max(tonumber(ch:GetAttribute("BonusHearts")) or 0, 0)
@@ -10129,7 +10153,6 @@ Features.autoitems = (function()
                 if pick then break end
             end
         end
-        local now = os.clock()
         if not pick then
             if not hurt then heal.status, heal.kind = best.name .. " is close, but you're at full health.", "safe"; return end
             if H.WarnEmpty then
@@ -10187,7 +10210,7 @@ Features.autoitems = (function()
     end)
 
     function A.setUse(v) A.Use.On = v and true or false; use.status = A.Use.On and "On" or "Off" end
-    function A.setHeal(v) A.Heal.On = v and true or false; heal.cool = 0 end
+    function A.setHeal(v) A.Heal.On = v and true or false; heal.cool = 0; heal.since, heal.lastHP, heal.hurtAt = nil, nil, -100 end
     function A.setEscape(v) A.Escape.On = v and true or false; sq.nextAt = 0; sq.status, sq.kind = A.Escape.On and "On. Waiting for Squirm to grab you." or "Off", "info" end
     function A.unload() A.Use.On = false; A.Heal.On = false; A.Escape.On = false end
 
@@ -10206,7 +10229,7 @@ Features.autoitems = (function()
                 end }
         end
         local heal_c = {
-            { t = "text", text = "Uses a healing item the moment a Twisted gets too close or you're inside its kill radius. It waits while you have the Spared buff, since nothing can hurt you then. Distance In Studs uses one distance for every Twisted (being inside a Twisted's kill radius always counts too). Twisted's Kill Radius uses each Twisted's own kill radius plus the extra studs. Squirm is timed instead: it heals when his grab is almost out of time. Skipped: lethal Twisteds (Dessa and Dioda too), Connie, Blot himself (his hands still count), Glisten and Gourdy until they're enraged, Waxwell until he's attacking for Dessa, and Rodger, Razzle & Dazzle and Astro until they're awake." },
+            { t = "text", text = "Uses a healing item the moment a Twisted gets too close or you're inside its kill radius. It only works while a Twisted is chasing you, waits while you have the Spared buff (nothing can hurt you then), and waits a moment first so it can see whether the Twisted stays close. Distance In Studs uses one distance for every Twisted (being inside a Twisted's kill radius always counts too). Twisted's Kill Radius uses each Twisted's own kill radius plus the extra studs. Squirm is timed instead: it heals when his grab is almost out of time. Skipped: lethal Twisteds (Dessa and Dioda too), Connie, Blot himself (his hands still count), Glisten and Gourdy until they're enraged, Waxwell until he's attacking for Dessa, and Rodger, Razzle & Dazzle and Astro until they're awake." },
             { t = "toggle", text = "Auto Heal When A Twisted Is Too Close", get = function() return H.On end,
                 set = function(v) A.setHeal(v); toast(v and "Auto Heal is on." or "Auto Heal is off.", "info") end },
             { t = "dropdown", text = "Heal Check", get = function() return H.Mode end, options = function() return MODES end, set = function(o) H.Mode = o; refreshPage() end },
@@ -10218,6 +10241,8 @@ Features.autoitems = (function()
         end
         for _, c in ipairs({
             { t = "dropdown", text = "Heal When", get = function() return H.When end, options = function() return WHENS end, set = function(o) H.When = o end },
+            { t = "toggle", text = "Only Heal While A Twisted Is Chasing Me", get = function() return H.OnlyChased end, set = function(v) H.OnlyChased = v end },
+            { t = "slider", text = "Wait Before Healing (Seconds)", min = 0, max = 5, dec = 2, step = 0.05, get = function() return H.Delay end, set = function(v) H.Delay = v end },
             { t = "toggle", text = "Don't Heal While Spared", get = function() return H.SkipSpared end, set = function(v) H.SkipSpared = v end },
             { t = "toggle", text = "Warn Me When I Have Nothing To Heal With", get = function() return H.WarnEmpty end, set = function(v) H.WarnEmpty = v end },
             { t = "slider", text = "Heal Squirm's Grab When This Many Seconds Are Left", min = 0.3, max = 3.5, dec = 1, step = 0.1, get = function() return H.SquirmLeft end, set = function(v) H.SquirmLeft = v end },
@@ -10312,7 +10337,7 @@ Features.autoitems = (function()
         table.sort(black)
         return { UseDelay = A.Use.Delay, KeepHeals = A.Use.KeepHeals, Blacklist = black, BlacklistPreset = A.Use.Preset,
             Heal = { Mode = A.Heal.Mode, Studs = A.Heal.Studs, Extra = A.Heal.Extra, When = A.Heal.When, Order = { A.Heal.Order[1], A.Heal.Order[2], A.Heal.Order[3] },
-                UseExtraHeart = A.Heal.UseExtraHeart, ExtraKeep = A.Heal.ExtraKeep, SkipSpared = A.Heal.SkipSpared, SquirmLeft = A.Heal.SquirmLeft, WarnEmpty = A.Heal.WarnEmpty,
+                UseExtraHeart = A.Heal.UseExtraHeart, ExtraKeep = A.Heal.ExtraKeep, SkipSpared = A.Heal.SkipSpared, SquirmLeft = A.Heal.SquirmLeft, WarnEmpty = A.Heal.WarnEmpty, OnlyChased = A.Heal.OnlyChased, Delay = A.Heal.Delay,
                 Connie = A.Heal.Connie, ConnieStuds = A.Heal.ConnieStuds, Always = A.Heal.Always, Never = A.Heal.Never },
             Escape = { Style = A.Escape.Style, Rate = A.Escape.Rate } }
     end
@@ -10345,6 +10370,8 @@ Features.autoitems = (function()
         if type(h.UseExtraHeart) == "boolean" then H.UseExtraHeart = h.UseExtraHeart end
         if type(h.SkipSpared) == "boolean" then H.SkipSpared = h.SkipSpared end
         if type(h.WarnEmpty) == "boolean" then H.WarnEmpty = h.WarnEmpty end
+        if type(h.OnlyChased) == "boolean" then H.OnlyChased = h.OnlyChased end
+        H.Delay = math.clamp(tonumber(h.Delay) or H.Delay, 0, 5)
         H.ExtraKeep = math.clamp(math.floor(tonumber(h.ExtraKeep) or H.ExtraKeep), 1, 5)
         H.SquirmLeft = math.clamp(tonumber(h.SquirmLeft) or H.SquirmLeft, 0.3, 3.5)
         H.Studs = math.clamp(tonumber(h.Studs) or H.Studs, 3, 80)
@@ -10366,6 +10393,8 @@ UI.hints["2nd Choice"] = "Used when the 1st choice isn't available. Picking an i
 UI.hints["3rd Choice"] = "Used when neither of the first two is available."
 UI.hints["Include Extra Heart"] = "Lets Auto Heal use Extra Hearts too (a bonus heart that absorbs your next hit). It's ranked in the Heal Priority list below."
 UI.hints["Use Extra Hearts Until I Have This Many Bonus Hearts"] = "Stops Auto Heal from stacking more Extra Hearts than this."
+UI.hints["Only Heal While A Twisted Is Chasing Me"] = "Auto Heal stays quiet unless the game says a Twisted is chasing you. Squirm's grab, Blot's hands and Connie Machines still count."
+UI.hints["Wait Before Healing (Seconds)"] = "A Twisted has to stay close this long before you're healed, and the wait starts over whenever you lose health. Squirm's grab never waits."
 UI.hints["Warn Me When I Have Nothing To Heal With"] = "Shows a message when a Twisted is close, you're hurt, and you have no healing item left. Off by default."
 UI.hints["Don't Heal While Spared"] = "The Spared buff means nothing can hurt you until it runs out, so there's nothing to heal for."
 UI.hints["Heal Squirm's Grab When This Many Seconds Are Left"] = "Squirm's grab lasts 4 seconds and hurts you if it runs out. Auto Heal waits until this many seconds are left."
