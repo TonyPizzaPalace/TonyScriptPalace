@@ -8676,10 +8676,25 @@ Features.twistedvis = (function()
         local ch = LP.Character
         return v == LP or v == ch or (ch ~= nil and v:IsDescendantOf(ch)) or v.Name == LP.Name
     end
-    local function isChasingMe(m) return flagOn(m, "Chasing") and not flagOn(m, "LostInterest") and chasesMe(m) ~= false end
+    -- Twisted Dessa and Twisted Dioda don't use the Chasing flag (it stays false while they hunt). They keep what they're doing in <Name>Mode (Dessa shows
+    -- "Hunting"; Dioda shows "Stalking" while it follows) and who they're after in <Name>Subject, which is a player's username.
+    local function huntsMe(m)
+        local nm = m.Name:lower()
+        local base = nm:find("dessa", 1, true) and "Dessa" or (nm:find("dioda", 1, true) and "Dioda") or nil
+        if not base then return false end
+        local subj, mode = m:GetAttribute(base .. "Subject"), m:GetAttribute(base .. "Mode")
+        if type(subj) ~= "string" or type(mode) ~= "string" then return false end
+        local ml = mode:lower()
+        return (subj == LP.Name or subj == LP.DisplayName) and (ml:find("hunt", 1, true) ~= nil or ml:find("chas", 1, true) ~= nil)
+    end
+    local function isChasingMe(m)
+        if huntsMe(m) then return true end
+        return flagOn(m, "Chasing") and not flagOn(m, "LostInterest") and chasesMe(m) ~= false
+    end
 
     -- A Twisted's stats are not on the model. They sit in ReplicatedStorage.MonsterData.<model name> (FinnMonster, PoppyMonster, ...), which the client can read.
-    -- The server applies card changes (Deaf Ears, Nearsighted, ...) on its own, so what is drawn here is the Twisted's base value.
+    -- That is only the base value, though: the server applies card changes and floor scaling on its own. Each Twisted also carries its live stats as NumberValues
+    -- in a Chaser folder on the model, so that is read first and MonsterData is only the fallback (Razzle & Dazzle have no Chaser folder).
     local dataCache = {}     -- [model name] = { data = table or false, at = time }
     local function dataFor(m)
         local e = dataCache[m.Name]
@@ -8696,8 +8711,8 @@ Features.twistedvis = (function()
         dataCache[m.Name] = e
         return e.data
     end
-    -- Without MonsterData the numbers can only come from the model. Take an attribute with the stat's exact name, or one that has it in its name
-    -- (DiodaKillRadius style), and Dioda's DiodaStrikeRadius counts as its Kill Radius. Looked up once a second per Twisted.
+    -- Without MonsterData (Twisted Dessa, Twisted Dioda) the numbers come from the model: first its Chaser folder, then an attribute with the stat's exact
+    -- name or one that has it in its name, and Dioda's DiodaStrikeRadius counts as a Kill Radius of last resort. Attribute lookups are cached for a second.
     local attrCache = setmetatable({}, { __mode = "k" })
     local function attrStat(m, key)
         local a = m:GetAttribute(key)
@@ -8717,6 +8732,9 @@ Features.twistedvis = (function()
         return v
     end
     local function stat(m, key)
+        local folder = m:FindFirstChild("Chaser")      -- the live value (Dioda: KillRadius 10, LineOfSight 0.4)
+        local nv = folder and folder:FindFirstChild(key)
+        if nv and nv:IsA("NumberValue") then return nv.Value end
         local d = dataFor(m)
         local v = d and d[key]
         if type(v) == "number" then return v end
@@ -10072,6 +10090,13 @@ Features.autoitems = (function()
 
     -- the thing closest to being "too close": { name, dist, limit, inside / secs }, and how far over the line it is (<= 0 means too close).
     -- Being inside a Twisted's Kill Radius always counts, even when that is further than the distance you picked.
+    local function killRadiusOf(m)      -- the live Kill Radius (the Chaser folder on the model, card changes included), else MonsterData's base value, else 4
+        local folder = m:FindFirstChild("Chaser")
+        local nv = folder and folder:FindFirstChild("KillRadius")
+        if nv and nv:IsA("NumberValue") then return nv.Value end
+        local d = mdata(m)
+        return tonumber(d and d.KillRadius) or 4
+    end
     local function chasedNow()          -- the game's own count of Twisteds chasing you, without the +1 the Pursuer feature adds to it
         local n = tonumber(LP:GetAttribute("ChaseCount")) or 0
         local ok, fake = pcall(function() return Features.pursuer and Features.pursuer.counted and Features.pursuer.counted() end)
@@ -10098,7 +10123,7 @@ Features.autoitems = (function()
                         local r = rootOf(m)
                         if r then
                             local d = (r.Position - hrp.Position).Magnitude
-                            local kr = tonumber(mdata(m) and mdata(m).KillRadius) or 4
+                            local kr = killRadiusOf(m)
                             local limit = H.Mode == MODES[1] and math.max(H.Studs, kr) or (kr + H.Extra)
                             consider((m.Name:gsub("^Twisted", ""):gsub("Monster$", "")), d, limit, d <= kr)
                         end
@@ -10106,7 +10131,7 @@ Features.autoitems = (function()
                 end
             end
             if blot and not setOf("Never").blott then
-                local kr = tonumber(mdata(blot) and mdata(blot).KillRadius) or 4
+                local kr = killRadiusOf(blot)
                 local limit = H.Mode == MODES[1] and math.max(H.Studs, kr) or (kr + H.Extra)
                 for _, arm in ipairs(blotHands(room)) do
                     local half = math.max(arm.Size.X, arm.Size.Y, arm.Size.Z) / 2
@@ -11482,6 +11507,9 @@ Features.tele = (function()
     local function rootOf(m) return m.PrimaryPart or m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true) end
     local mdCache = {}                                    -- a Twisted's stats are in ReplicatedStorage.MonsterData.<model name>
     local function monsterStat(m, key)
+        local folder = m:FindFirstChild("Chaser")      -- the Twisted's live stats (card changes included): NumberValues in a folder on the model. MonsterData is the base value.
+        local live = folder and folder:FindFirstChild(key)
+        if live and live:IsA("NumberValue") then return live.Value end
         local e = mdCache[m.Name]
         if not e or (not e.data and os.clock() - e.at > 5) then
             local md = ReplicatedStorage:FindFirstChild("MonsterData")
