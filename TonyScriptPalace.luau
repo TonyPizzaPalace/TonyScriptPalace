@@ -1756,8 +1756,8 @@ do
     local RP_PLACE_ID = 18984416148
     local RP_BASE = { WalkSpeed = 16, RunSpeed = 25, SpeedModifier = 1, RunSpeedModifier = 1, DecodeSpeedModifier = 1 }
     local function isRP() return game.PlaceId == RP_PLACE_ID end
-    local LOBBY_PLACE_ID = 16116270224
-    local function isLobby() return game.PlaceId == LOBBY_PLACE_ID end      -- Animation Sync treats the Lobby like Roleplay Mode (walk 16, run 25)
+    local RDL = { LOBBY_PLACE_ID = 16116270224 }       -- Razzle & Dazzle + Lobby helpers for Animation Sync (one table, because this block is at Luau's 200-local limit)
+    function RDL.isLobby() return game.PlaceId == RDL.LOBBY_PLACE_ID end      -- Animation Sync treats the Lobby like Roleplay Mode (walk 16, run 25)
     local function rpStats(f)       -- true for a Roleplay Mode Stats folder (the real speed stats are missing)
         return isRP() and not f:FindFirstChild("WalkSpeed") and not f:FindFirstChild("RunSpeed")
     end
@@ -2221,8 +2221,8 @@ do
     end
     -- Razzle & Dazzle (Comedy / Tragedy): Razzle is in control on odd floors, Dazzle on even floors, and each has their own real speed.
     -- TowerData only holds the average (15 / 25), so the real numbers are used instead.
-    local RD_SPEEDS = { Razzle = { walk = 20, run = 30 }, Dazzle = { walk = 10, run = 20 } }
-    local function rdController(ch)
+    RDL.SPEEDS = { Razzle = { walk = 20, run = 30 }, Dazzle = { walk = 10, run = 20 } }
+    function RDL.controller(ch)
         -- the game rewrites the Walk / Run / Decode animation ids to the controller's, so the ids say who is really in control right now
         local anims = ch:FindFirstChild("Animations")
         if anims then
@@ -2241,14 +2241,14 @@ do
     local function animBase(ch, stats)     -- the toon's normal walk / run speed, read once per character
         if as.base and as.base.ch == ch then return as.base end
         local b = { ch = ch, info = "no TowerData module for this toon, using your WalkSpeed / RunSpeed stats" }
-        if rpStats(stats) or isLobby() then          -- Roleplay Mode and the Lobby: everyone walks at 16 and runs at 25, so that is what counts as normal animation speed
+        if rpStats(stats) or RDL.isLobby() then          -- Roleplay Mode and the Lobby: everyone walks at 16 and runs at 25, so that is what counts as normal animation speed
             b.walk, b.run = RP_BASE.WalkSpeed, RP_BASE.RunSpeed
-            b.info = (isLobby() and "Lobby" or "Roleplay Mode") .. ": walk " .. b.walk .. ", run " .. b.run
+            b.info = (RDL.isLobby() and "Lobby" or "Roleplay Mode") .. ": walk " .. b.walk .. ", run " .. b.run
             as.base = b
             return b
         end
         local mod = toonModule(ch)
-        b.rd = mod ~= nil and mod:lower():find("razzle", 1, true) ~= nil      -- Razzle & Dazzle: the base speed depends on who is in control (see rdController)
+        b.rd = mod ~= nil and mod:lower():find("razzle", 1, true) ~= nil      -- Razzle & Dazzle: the base speed depends on who is in control (see RDL.controller)
         local td = (RS:FindFirstChild("SharedData") and RS.SharedData:FindFirstChild("TowerData")) or RS:FindFirstChild("TowerData")
         local tm = td and mod and td:FindFirstChild(mod)
         if tm and tm:IsA("ModuleScript") then
@@ -2335,9 +2335,9 @@ do
         local rBase = base.run or statNum(stats, "RunSpeed", hs)
         local baseInfo = base.info
         if base.rd then
-            local who = rdController(ch)
+            local who = RDL.controller(ch)
             if who then
-                wBase, rBase = RD_SPEEDS[who].walk, RD_SPEEDS[who].run
+                wBase, rBase = RDL.SPEEDS[who].walk, RDL.SPEEDS[who].run
                 baseInfo = string.format("%s is in control: walk %d, run %d", who, wBase, rBase)
             end
         end
@@ -2400,9 +2400,8 @@ do
 
     -- The Lobby has no speed stats, so Animation Sync runs on its own there: a stand-in empty Stats folder, and "running" comes from the
     -- sprint flags if the lobby has them, otherwise from a Run / Lobby_run animation that is really playing.
-    local lobbyStats = nil
-    local function lobbySync(ch, hum)
-        lobbyStats = lobbyStats or Instance.new("Folder")
+    function RDL.lobbySync(ch, hum)
+        RDL.stats = RDL.stats or Instance.new("Folder")
         local st = ch:FindFirstChild("Stats")
         local hObj, sObj = st and st:FindFirstChild("HoldingSprint"), st and st:FindFirstChild("Sprinting")
         local running = false
@@ -2416,14 +2415,14 @@ do
                 end
             end
         end
-        pcall(animSync, ch, hum, lobbyStats, running)
+        pcall(animSync, ch, hum, RDL.stats, running)
     end
 
     local function step()
         local ch = LP.Character
         local hum = ch and ch:FindFirstChildOfClass("Humanoid")
         local stats = findStats()
-        if hum and not stats and isLobby() then pcall(lobbySync, ch, hum) end
+        if hum and not stats and RDL.isLobby() then pcall(RDL.lobbySync, ch, hum) end
         if not (hum and stats) then
             SP.last = { ok = false }
             fk.active, fk.was = false, false
