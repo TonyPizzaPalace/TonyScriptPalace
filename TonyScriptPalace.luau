@@ -1111,6 +1111,7 @@ Features.hoverinfo = (function()
         Anchor = "On Toon", Scale = 1, Height = 0,       -- Height: studs, raises (+) or lowers (-) the card on the Toon
         UseColor = false, Color = C(255, 255, 255),      -- off = same color as the Toons ESP
         Hearts = "Fancy", EmptyHearts = false,
+        IconSource = "Voting Icon",                       -- Voting Icon (Config.Icon decal) / Module Icon / Module Render (TowerData[ModuleName].Icon / .Render)
         Show = { Name = true, Username = true, Icon = true, Trinkets = true, Tapes = true, Items = true, Stealth = true, Stamina = true, Health = true, Ability = true },
     }
     -- the same settings for items on the floor and in the shop (hover one to see its name and icon)
@@ -1130,6 +1131,16 @@ Features.hoverinfo = (function()
         HideFullPct = false,                              -- hide the Research line once it is 100%
     }
     local TW_ANCHORS = { "On Twisted", "Above Twisted", "At Cursor" }
+    -- and for Machines (hover one to see who is working on it, how far along it is and whether Twisted Connie has it)
+    local HIM = {
+        Enabled = false, ThroughWalls = true,
+        Anchor = "On Machine", Scale = 1,
+        UseColor = false, Color = C(255, 255, 255),      -- off = the color the Machines ESP gives that machine right now
+        Show = { Name = true, Progress = true, Connie = true, Players = true, Display = true, Username = true, Icon = true, Contribution = true },
+        Percent = false,                                  -- progress (and each player's share) as a percentage; the Required Amount or more is 100%
+        ConnieAlways = true,                              -- also say when Connie is NOT on it
+    }
+    local MA_ANCHORS = { "On Machine", "Above Machine", "At Cursor" }
     local ITEM_ANCHORS = { "On Item", "Above Item", "At Cursor" }
     local ANCHORS = { "On Toon", "On Root Part", "Above Toon", "At Cursor" }     -- a Toon's HumanoidRootPart sits at its feet, so On Root Part is low until Card Height raises it
     local HEART_STYLES = { "Fancy", "Simple" }
@@ -1184,19 +1195,31 @@ Features.hoverinfo = (function()
     end
     local function isMe(m) return m == LP.Character or m.Name == LP.Name or m.Name == LP.DisplayName end
 
-    local function read(m)
-        local d = {}
-        local p = playerOf(m)
-        d.user, d.display = p and p.Name or m.Name, p and p.DisplayName or m.Name
+    local ICON_SOURCES = { "Voting Icon", "Module Icon", "Module Render" }
+    local function toonIcon(m)       -- the picture shown for a Toon, according to Toon Icon Source (falls back to the voting icon)
         local cfg = m:FindFirstChild("Config")
         local ic = cfg and cfg:FindFirstChild("Icon")
         local img
-        if ic then
+        if HI.IconSource ~= "Voting Icon" then
+            local mn = valName(cfg and cfg:FindFirstChild("ModuleName")) or valName(m:GetAttribute("ModuleName"))
+            local td = at(RS, "SharedData", "TowerData")
+            local d = mn and moduleData(td and td:FindFirstChild(mn))
+            if d then img = (HI.IconSource == "Module Render" and d.Render) or d.Icon end
+            if type(img) ~= "string" or img == "" then img = nil end
+        end
+        if not img and ic then
             if ic:IsA("Decal") or ic:IsA("Texture") then img = ic.Texture
             elseif ic:IsA("ValueBase") then img = tostring(ic.Value) end
         end
         if not img or img == "" then local a = m:GetAttribute("Icon"); if type(a) == "string" then img = a end end
-        d.icon = (img and img ~= "") and img or nil
+        return (img and img ~= "") and img or nil
+    end
+
+    local function read(m)
+        local d = {}
+        local p = playerOf(m)
+        d.user, d.display = p and p.Name or m.Name, p and p.DisplayName or m.Name
+        d.icon = toonIcon(m)
 
         d.trinkets = {}
         local tf, tr = RS:FindFirstChild("TrinketData"), m:FindFirstChild("Trinkets")
@@ -1483,9 +1506,10 @@ Features.hoverinfo = (function()
         return Workspace:Raycast(o, root.Position - o, rp) ~= nil
     end
 
-    local api = { Config = HI, ANCHORS = ANCHORS, HEART_STYLES = HEART_STYLES, force = nil, current = nil,
+    local api = { Config = HI, ANCHORS = ANCHORS, HEART_STYLES = HEART_STYLES, ICON_SOURCES = ICON_SOURCES, force = nil, current = nil,
         Items = HII, ITEM_ANCHORS = ITEM_ANCHORS, forceItem = nil, currentItem = nil,
-        Twisteds = HIT, TW_ANCHORS = TW_ANCHORS, forceTwisted = nil, currentTwisted = nil }
+        Twisteds = HIT, TW_ANCHORS = TW_ANCHORS, forceTwisted = nil, currentTwisted = nil,
+        Machines = HIM, MA_ANCHORS = MA_ANCHORS, forceMachine = nil, currentMachine = nil }
     local cur
     local function hide() panel.Visible = false; cur = nil; api.current = nil end
     local warned = false
@@ -1596,7 +1620,8 @@ Features.hoverinfo = (function()
         if v and v:IsA("NumberValue") then return math.floor(v.Value * 10 + 0.5) / 10 end
         return nil
     end
-    local function researchLine(m)      -- ResearchCapsule: which Twisted it is about (Prompt.Monster) and how much of its Research you have
+    local function researchLine(m)      -- Capsule shows its code; ResearchCapsule: which Twisted it is about (Prompt.Monster) and how much of its Research you have
+        if m.Name == "Capsule" then return "HM-001-EX-01" end      -- the Research Capsule (HM-001-EX-01) item
         if m.Name ~= "ResearchCapsule" or not HII.Show.Research then return nil end
         local prompt = m:FindFirstChild("Prompt")
         local mon = prompt and prompt:FindFirstChild("Monster")
@@ -1697,7 +1722,7 @@ Features.hoverinfo = (function()
     theadList.FillDirection = Enum.FillDirection.Horizontal; theadList.VerticalAlignment = Enum.VerticalAlignment.Center
     theadList.HorizontalAlignment = Enum.HorizontalAlignment.Center; theadList.SortOrder = Enum.SortOrder.LayoutOrder
     theadList.Padding = UDim.new(0, 4); theadList.Parent = thead
-    local tIcon, tName = mkIcon(thead, 1), mkText(thead, 2)
+    local tName, tIcon = mkText(thead, 1), mkIcon(thead, 2)      -- icon to the right of the text, like the Toon card
     local tLine = { Interest = mkText(tpanel, 2), Patrol = mkText(tpanel, 3), Chase = mkText(tpanel, 4), Research = mkText(tpanel, 5) }
 
     -- Twisteds on the floor: Workspace.CurrentRoom.<room>.Monsters
@@ -1881,6 +1906,170 @@ Features.hoverinfo = (function()
         return true
     end
 
+    -- Machines: Workspace.CurrentRoom.<room>.Generators.<machine>; Stats.CurrentAmount / RequiredAmount, Stats.ActivePlayer (and ActivePlayer2-4 on the
+    -- four-slot ones), Stats.Connie, Stats.Completed, and PlayerCompletion.<player> = what that player has put in.
+    local mpanel = Instance.new("Frame")
+    mpanel.Name = "MachineCard"; mpanel.BackgroundTransparency = 1; mpanel.AutomaticSize = Enum.AutomaticSize.XY
+    mpanel.Size = UDim2.new(); mpanel.Visible = false; mpanel.Parent = gui
+    local mlist = Instance.new("UIListLayout")
+    mlist.FillDirection = Enum.FillDirection.Vertical; mlist.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    mlist.SortOrder = Enum.SortOrder.LayoutOrder; mlist.Padding = UDim.new(0, 2); mlist.Parent = mpanel
+    local mName, mProg, mConnie = mkText(mpanel, 1), mkText(mpanel, 2), mkText(mpanel, 3)
+    local mRows = {}
+    for i = 1, 4 do
+        local row = Instance.new("Frame")
+        row.BackgroundTransparency = 1; row.AutomaticSize = Enum.AutomaticSize.XY; row.Size = UDim2.new()
+        row.LayoutOrder = 3 + i; row.Visible = false; row.Parent = mpanel
+        local rl = Instance.new("UIListLayout")
+        rl.FillDirection = Enum.FillDirection.Horizontal; rl.VerticalAlignment = Enum.VerticalAlignment.Center
+        rl.HorizontalAlignment = Enum.HorizontalAlignment.Center; rl.SortOrder = Enum.SortOrder.LayoutOrder; rl.Padding = UDim.new(0, 4); rl.Parent = row
+        mRows[i] = { row = row, text = mkText(row, 1), icon = mkIcon(row, 2) }
+    end
+    local maCache, maAt = {}, 0
+    local function allMachines()
+        local now = os.clock()
+        if now - maAt < 0.5 then return maCache end
+        maAt = now
+        local out = {}
+        local cr = Workspace:FindFirstChild("CurrentRoom")
+        for _, room in ipairs(cr and cr:GetChildren() or {}) do
+            local f = room:FindFirstChild("Generators")
+            for _, m in ipairs(f and f:GetChildren() or {}) do
+                if m:IsA("Model") and m:FindFirstChild("Stats") then out[#out + 1] = m end
+            end
+        end
+        maCache = out
+        return out
+    end
+    local function statNum(m, name) return numv(at(m, "Stats", name)) end
+    local function activeOf(m)       -- who is on the machine: { player, model }
+        local out = {}
+        local st = m:FindFirstChild("Stats")
+        for _, n in ipairs({ "ActivePlayer", "ActivePlayer2", "ActivePlayer3", "ActivePlayer4" }) do
+            local v = st and st:FindFirstChild(n)
+            local val = v and v:IsA("ObjectValue") and v.Value
+            if typeof(val) == "Instance" then
+                local pl, model
+                if val:IsA("Player") then pl = val; model = val.Character or at(Workspace, "InGamePlayers", val.Name)
+                else model = val:IsA("Model") and val or val:FindFirstAncestorOfClass("Model"); pl = model and playerOf(model) end
+                out[#out + 1] = { player = pl, model = model }
+            end
+        end
+        return out
+    end
+    local function machineColor(m)       -- the color the Machines ESP would give it
+        local cc = Cfg.Categories.Generators.Colors
+        local cur, req = statNum(m, "CurrentAmount") or 0, statNum(m, "RequiredAmount") or 0
+        local st = m:FindFirstChild("Stats")
+        local function flag(n) local b = st and st:FindFirstChild(n); return b ~= nil and b:IsA("BoolValue") and b.Value == true end
+        local col = flag("Completed") and cc.Completed or flag("Connie") and cc.Connie or (cur > 0 and cc.InProgress) or cc.Incomplete
+        if COLOR_MODES[col] then col = animColors[col] end
+        return typeof(col) == "Color3" and col or WHITE
+    end
+    local function placeCard(panel, rect, mp, cam, anchor)
+        local sz, vp = panel.AbsoluteSize, cam.ViewportSize
+        local pos
+        if anchor == "At Cursor" then pos = Vector2.new(mp.X + 18, mp.Y + 18)
+        elseif anchor:sub(1, 5) == "Above" then pos = Vector2.new((rect.x0 + rect.x1) / 2 - sz.X / 2, rect.y0 - 4 - sz.Y)
+        else pos = Vector2.new((rect.x0 + rect.x1) / 2 - sz.X / 2, (rect.y0 + rect.y1) / 2 - sz.Y / 2) end
+        panel.Position = UDim2.fromOffset(math.floor(math.clamp(pos.X, 4, math.max(4, vp.X - sz.X - 4))), math.floor(math.clamp(pos.Y, 4, math.max(4, vp.Y - sz.Y - 4))))
+    end
+    local mcur
+    local function mhide() mpanel.Visible = false; mcur = nil; api.currentMachine = nil end
+    local function stepMachine(mp, cam)       -- returns true while a machine's card is showing
+        if not HIM.Enabled then if mpanel.Visible then mhide() end; return false end
+        local best, bestRect, bestDist = nil, nil, math.huge
+        local camPos = cam.CFrame.Position
+        for _, m in ipairs(allMachines()) do
+            if m.Parent and (api.forceMachine == nil or api.forceMachine == m) then
+                local r, pos = twRect(m, cam)
+                if r then
+                    local pd = (m == mcur) and 8 or 0
+                    local hit = api.forceMachine == m or (mp.X >= r.x0 - pd and mp.X <= r.x1 + pd and mp.Y >= r.y0 - pd and mp.Y <= r.y1 + pd)
+                    if hit then
+                        local dist = (pos - camPos).Magnitude
+                        local clear = HIM.ThroughWalls or api.forceMachine == m
+                        if not clear then
+                            local rp = RaycastParams.new()
+                            rp.FilterType = Enum.RaycastFilterType.Exclude
+                            local ex = allToons(); ex[#ex + 1] = m
+                            rp.FilterDescendantsInstances = ex
+                            rp.IgnoreWater = true
+                            clear = Workspace:Raycast(camPos, pos - camPos, rp) == nil
+                        end
+                        if dist < bestDist and clear then best, bestRect, bestDist = m, r, dist end
+                    end
+                end
+            end
+        end
+        if not best then if mpanel.Visible then mhide() end; return false end
+        mcur = best; api.currentMachine = best
+        local col = HIM.UseColor and HIM.Color or machineColor(best)
+        if COLOR_MODES[col] then col = animColors[col] or WHITE end
+        if typeof(col) ~= "Color3" then col = WHITE end
+        local sc = HIM.Scale
+        local ts, isz = math.max(8, math.floor(16 * sc + 0.5)), math.max(8, math.floor(24 * sc + 0.5))
+        mlist.Padding = UDim.new(0, math.max(1, math.floor(2 * sc + 0.5)))
+        local function line(l, text)
+            l.Visible = text ~= nil
+            if text then l.Text = text; l.TextSize = ts; l.TextColor3 = col end
+        end
+        local cur, req = statNum(best, "CurrentAmount"), statNum(best, "RequiredAmount")
+        local nm = best:GetAttribute("IsDualGen") == true and "Machine (Dual)" or "Machine"
+        line(mName, HIM.Show.Name and nm or nil)
+        local prog
+        if HIM.Show.Progress and cur and req and req > 0 then
+            if HIM.Percent then prog = math.floor(math.min(cur / req, 1) * 100 + 0.5) .. "%"
+            else prog = numText(cur) .. " / " .. numText(req) end
+            local done = at(best, "Stats", "Completed")
+            if done and done:IsA("BoolValue") and done.Value then prog = prog .. " (Completed)" end
+        end
+        line(mProg, prog)
+        local connie
+        if HIM.Show.Connie then
+            local cv = at(best, "Stats", "Connie")
+            local on = cv ~= nil and cv:IsA("BoolValue") and cv.Value == true
+            if on then connie = "Possessed by Twisted Connie" elseif HIM.ConnieAlways then connie = "Not possessed by Twisted Connie" end
+        end
+        line(mConnie, connie)
+        local act = HIM.Show.Players and activeOf(best) or {}
+        local pc = best:FindFirstChild("PlayerCompletion")
+        local any = false
+        for i, row in ipairs(mRows) do
+            local a = act[i]
+            if a then
+                local pl, model = a.player, a.model
+                local display = pl and pl.DisplayName or (model and model.Name) or "?"
+                local user = pl and pl.Name or (model and model.Name) or "?"
+                local parts = {}
+                if HIM.Show.Display then parts[#parts + 1] = display end
+                if HIM.Show.Username and (not HIM.Show.Display or user ~= display) then parts[#parts + 1] = HIM.Show.Display and ("(@" .. user .. ")") or ("@" .. user) end
+                local text = table.concat(parts, " ")
+                if HIM.Show.Contribution then
+                    local entry = pc and (pc:FindFirstChild(user) or pc:FindFirstChild(display) or (model and pc:FindFirstChild(model.Name)))
+                    local v = entry and entry:IsA("NumberValue") and entry.Value or nil
+                    if v then
+                        local s = (HIM.Percent and req and req > 0) and (math.floor(math.min(v / req, 1) * 100 + 0.5) .. "%") or numText(v)
+                        text = (text ~= "" and (text .. ": ") or "") .. s
+                    end
+                end
+                local icon = HIM.Show.Icon and model and toonIcon(model) or nil
+                row.text.Visible = text ~= ""
+                if text ~= "" then row.text.Text = text; row.text.TextSize = ts; row.text.TextColor3 = col end
+                row.icon.Visible = icon ~= nil
+                if icon then row.icon.Size = UDim2.fromOffset(isz, isz); if row.icon.Image ~= icon then row.icon.Image = icon end end
+                row.row.Visible = text ~= "" or icon ~= nil
+                any = any or row.row.Visible
+            else
+                row.row.Visible = false
+            end
+        end
+        if not (mName.Visible or mProg.Visible or mConnie.Visible or any) then mhide(); return false end
+        mpanel.Visible = true
+        placeCard(mpanel, bestRect, mp, cam, HIM.Anchor)
+        return true
+    end
+
     local icur
     local function ihide() ipanel.Visible = false; icur = nil; api.currentItem = nil end
     local function stepItem(mp, cam)
@@ -1932,9 +2121,13 @@ Features.hoverinfo = (function()
             if toonShown or not cam then       -- a Toon you are pointing at wins over a Twisted, and a Twisted over an item behind it
                 if ipanel.Visible then ihide() end
                 if tpanel.Visible then thide() end
+                if mpanel.Visible then mhide() end
             else
                 local mp = UIS:GetMouseLocation()
                 if stepTwisted(mp, cam) then
+                    if ipanel.Visible then ihide() end
+                    if mpanel.Visible then mhide() end
+                elseif stepMachine(mp, cam) then
                     if ipanel.Visible then ihide() end
                 else
                     stepItem(mp, cam)
@@ -1964,12 +2157,16 @@ Features.hoverinfo = (function()
             elseif type(v) == type(dst[k]) then dst[k] = v end
         end
     end
-    function api.serialize() local t = ser(HI); t.Items = ser(HII); t.Twisteds = ser(HIT); return t end
+    function api.serialize() local t = ser(HI); t.Items = ser(HII); t.Twisteds = ser(HIT); t.Machines = ser(HIM); return t end
     function api.apply(data)
         if type(data) ~= "table" then return end
         applyInto(HI, data)
         if type(data.Items) == "table" then applyInto(HII, data.Items) end
         if type(data.Twisteds) == "table" then applyInto(HIT, data.Twisteds) end
+        if type(data.Machines) == "table" then applyInto(HIM, data.Machines) end
+        if not table.find(MA_ANCHORS, HIM.Anchor) then HIM.Anchor = "On Machine" end
+        HIM.Scale = math.clamp(tonumber(HIM.Scale) or 1, 0.5, 2)
+        if not table.find(ICON_SOURCES, HI.IconSource) then HI.IconSource = "Voting Icon" end
         if not table.find(TW_ANCHORS, HIT.Anchor) then HIT.Anchor = "On Twisted" end
         HIT.Scale = math.clamp(tonumber(HIT.Scale) or 1, 0.5, 2)
         if not table.find(ITEM_ANCHORS, HII.Anchor) then HII.Anchor = "On Item" end
@@ -3135,7 +3332,106 @@ do
             end
         end
     end
+    ------------------------------------------------------------------
+    -- LOCAL NOCLIP (the default). Your own collision is never touched. Instead, every frame, only the fixed map parts that are actually around
+    -- your body (above step height, so floors, stairs and curbs stay solid and you do not fall) have their CanCollide switched off, and each one is
+    -- switched back on as soon as you are clear of it. No name lists, no whole-map sweeps, nothing to flicker, and doors, invisible walls, props and
+    -- machines are all handled the same way because the rule is where they are, not what they are called.
+    --   * region: your body from NL_STEP (half a stud) above your feet to just above your head, a little wider than you, stretched ahead of you by your speed
+    --   * the part directly under your feet is never switched off, so a floor that is part of a bigger piece does not drop you
+    ------------------------------------------------------------------
+    nc.legacy = false
+    nc.nl = { parts = {}, con = nil, STEP = 0.5 }      -- kept inside nc: the main chunk is out of local variable slots
+    function nc.localStop()
+        local nl = nc.nl
+        if nl.con then pcall(function() nl.con:Disconnect() end); nl.con = nil end
+        for part, was in pairs(nl.parts) do
+            if part.Parent then pcall(function() part.CanCollide = was end) end
+        end
+        table.clear(nl.parts)
+    end
+    function nc.localStart()
+        nc.localStop()
+        local nl, NL_STEP = nc.nl, nc.nl.STEP
+        local op = OverlapParams.new()
+        op.FilterType = Enum.RaycastFilterType.Exclude
+        op.MaxParts = 300
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.RespectCanCollide = true
+        rp.IgnoreWater = true
+        nl.con = RunService.Stepped:Connect(function()      -- before the physics step, so a part is off before you can hit it
+            if not alive then return end
+            local ch = LP.Character
+            local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+            if not hrp then return end
+            pcall(function()
+                local cf, size = ch:GetBoundingBox()
+                local bottom, top = cf.Position.Y - size.Y / 2, cf.Position.Y + size.Y / 2
+                local vel = hrp.AssemblyLinearVelocity
+                local lx, lz = vel.X * 0.1, vel.Z * 0.1            -- a few frames ahead
+                local half = math.max(size.X, size.Z) / 2
+                local cam = Workspace.CurrentCamera
+                op.FilterDescendantsInstances = cam and { ch, cam } or { ch }
+                rp.FilterDescendantsInstances = { ch }
+                -- what is holding you up: never switch that one off
+                local hit = Workspace:Raycast(Vector3.new(cf.Position.X, bottom + 1, cf.Position.Z), Vector3.new(0, -5, 0), rp)
+                local support = hit and hit.Instance
+                -- 1) switch off what is around your body
+                local y0 = bottom + NL_STEP
+                local y1 = math.max(top, y0 + 1.5) + 0.5
+                local rsz = Vector3.new(half * 2 + 2 + math.abs(lx), y1 - y0, half * 2 + 2 + math.abs(lz))
+                local function consider(part)
+                    if part ~= support and part.Anchored and part.CanCollide and nl.parts[part] == nil and not part:IsA("Terrain") and not ncInRig(part) then
+                        -- stair treads and low ledges (a flat top up to 1.6 studs above your feet, a footprint of 16 studs or less, not part of a Walls
+                        -- folder and not one of the game's own NoClip / InvisBlock style colliders) stay solid, so going up stairs never loses the ground
+                        -- under you for a frame; wall bases, long strips and props such as trash cans (a NoClip part 2.6 studs tall) do not
+                        local topY = ncTopY(part)
+                        local tread = false
+                        if topY and topY >= bottom - 1.5 and topY <= bottom + 1.6 and not part:FindFirstAncestor("Walls") and not NC_NAMES[part.Name] then
+                            local c, s = part.CFrame, part.Size
+                            local r, u, l = c.RightVector, c.UpVector, c.LookVector
+                            local ex = math.abs(r.X) * s.X + math.abs(u.X) * s.Y + math.abs(l.X) * s.Z
+                            local ez = math.abs(r.Z) * s.X + math.abs(u.Z) * s.Y + math.abs(l.Z) * s.Z
+                            tread = math.max(ex, ez) <= 16
+                        end
+                        if not (tread or ncInStairs(part)) then
+                            nl.parts[part] = true
+                            part.CanCollide = false
+                        end
+                    end
+                end
+                for _, part in ipairs(Workspace:GetPartBoundsInBox(CFrame.new(cf.Position.X + lx * 0.5, (y0 + y1) / 2, cf.Position.Z + lz * 0.5), rsz, op)) do
+                    if not pcall(consider, part) then nl.errors = (nl.errors or 0) + 1 end      -- one odd part never stops the rest
+                end
+                -- a second, independent catch: short probes from your body in the direction you are heading and facing. Whatever is solid right
+                -- there is switched off too, even if the region above somehow missed it.
+                local hum = ch:FindFirstChildOfClass("Humanoid")
+                local dirs = { hrp.CFrame.LookVector }
+                if hum and hum.MoveDirection.Magnitude > 0.1 then dirs[#dirs + 1] = hum.MoveDirection end
+                if Vector3.new(vel.X, 0, vel.Z).Magnitude > 1 then dirs[#dirs + 1] = Vector3.new(vel.X, 0, vel.Z).Unit end
+                for _, d in ipairs(dirs) do
+                    for _, hgt in ipairs({ 0.8, 2.2, 4 }) do
+                        local pr = Workspace:Raycast(Vector3.new(cf.Position.X, bottom + hgt, cf.Position.Z), d * (half + 2.5), rp)
+                        if pr then pcall(consider, pr.Instance) end
+                    end
+                end
+                -- 2) keep them off while you are near them (the game turning collision back on is undone), and give back the ones you have left behind
+                local near = {}
+                local ksz = Vector3.new(half * 2 + 5 + math.abs(lx), (top - bottom) + 4, half * 2 + 5 + math.abs(lz))
+                for _, part in ipairs(Workspace:GetPartBoundsInBox(CFrame.new(cf.Position.X + lx * 0.5, cf.Position.Y, cf.Position.Z + lz * 0.5), ksz, op)) do
+                    near[part] = true
+                end
+                for part in pairs(nl.parts) do
+                    if part.Parent == nil then nl.parts[part] = nil
+                    elseif near[part] then if part.CanCollide then part.CanCollide = false end
+                    else nl.parts[part] = nil; part.CanCollide = true end
+                end
+            end)
+        end)
+    end
     local function ncStart()
+        if not nc.legacy then nc.localStart(); return end
         nc.gen += 1
         local gen = nc.gen
         nc.conns[1] = Workspace.DescendantAdded:Connect(function(d)
@@ -3176,6 +3472,7 @@ do
         end)
     end
     local function ncStop()
+        nc.localStop()
         nc.gen += 1
         for _, c in ipairs(nc.conns) do pcall(function() c:Disconnect() end) end
         table.clear(nc.conns)
@@ -3207,9 +3504,11 @@ do
         nc.extra = set
         ncRestart()
     end
+    function SP.setNoclipLegacy(v) v = v and true or false; if v ~= nc.legacy then nc.legacy = v; ncRestart() end end
+    function SP.noclipLegacy() return nc.legacy end
     function SP.noclipOn() return nc.on end
     function SP.noclipWalls() return nc.walls end
-    function SP.noclipCount() local n = 0; for _ in pairs(nc.parts) do n += 1 end; return n end
+    function SP.noclipCount() local n = 0; for _ in pairs(nc.parts) do n += 1 end; for _ in pairs(nc.nl.parts) do n += 1 end; return n end
 
     ------------------------------------------------------------------
     -- FAKE BLACKOUT (World tab). Copies what a real blackout does, read from a live one:
@@ -8356,7 +8655,8 @@ UI.hints = {
     ["Run Speed (Units Added)/Odd Floors"] = "Extra run speed, odd floors only.",
     ["Run Speed (Units Added)/Even Floors"] = "Extra run speed, even floors only.",
     -- World
-    ["Noclip"] = "Walk through walls. Floors stay solid, so you won't fall out of the map.",
+    ["Noclip"] = "Walk through walls. Only map parts around your body are switched off, and floors stay solid, so you won't fall out of the map. Your own collision is never touched.",
+    ["Legacy Whole-Map Method"] = "The old method: switches off collision for the whole map by name and by rule instead of only around you. The options below only apply to it.",
     ["Include Walls Folders (Keeps Floors)"] = "Also opens up everything inside the Walls folders.",
     ["Extra Names (Comma Separated)"] = "Extra things to turn non-solid. Press Enter to apply.",
     -- Automation
@@ -8832,6 +9132,8 @@ local function buildESPPage()
             { t = "dropdown", text = "Hearts Style", get = function() return hc.Hearts end,
                 options = function() return H.HEART_STYLES end, set = function(o) hc.Hearts = o end },
             ht("Show Empty Hearts", hc, "EmptyHearts"),
+            { t = "dropdown", text = "Toon Icon Source", get = function() return hc.IconSource end,
+                options = function() return H.ICON_SOURCES end, set = function(o) hc.IconSource = o end },
             ht("Custom Text Color", hc, "UseColor"),
             { t = "color", text = "Hover Info Color", rainbow = true, get = function() return hc.Color end, set = function(v) hc.Color = v end,
                 default = function() return C(255, 255, 255) end },
@@ -8982,6 +9284,24 @@ local function buildESPPage()
             ht("Show Chasing Speed", ht2.Show, "Chase"), ht("Show Research", ht2.Show, "Research"),
             ht("Hide Research At 100%", ht2, "HideFullPct"),
         } }
+        local hm = H.Machines
+        secs[#secs + 1] = { title = "Machine Hover Info", controls = {
+            ht("Enable Machine Hover Info", hm, "Enabled"),
+            { t = "text", text = "Point your mouse at a machine to see who is working on it (display name, username, Toon icon and how much they have put in), how far along it is, and whether Twisted Connie is possessing it. The text uses the color the Machines ESP gives that machine unless you pick your own below. Toon icons follow the Toon Icon Source in Hover Info." },
+            ht("Machine Hover Through Walls", hm, "ThroughWalls"),
+            { t = "dropdown", text = "Machine Card Position", get = function() return hm.Anchor end,
+                options = function() return H.MA_ANCHORS end, set = function(o) hm.Anchor = o end },
+            { t = "slider", text = "Machine Hover Info Size", min = 0.5, max = 2, dec = 2, get = function() return hm.Scale end, set = function(v) hm.Scale = v end },
+            ht("Custom Machine Text Color", hm, "UseColor"),
+            { t = "color", text = "Machine Hover Info Color", rainbow = true, get = function() return hm.Color end, set = function(v) hm.Color = v end,
+                default = function() return C(255, 255, 255) end },
+            ht("Show Progress As Percentage", hm, "Percent"),
+            ht("Show Machine Name", hm.Show, "Name"), ht("Show Progress", hm.Show, "Progress"),
+            ht("Show Twisted Connie Status", hm.Show, "Connie"), ht("Always Show Connie Status", hm, "ConnieAlways"),
+            ht("Show Active Players", hm.Show, "Players"), ht("Show Player Display Names", hm.Show, "Display"),
+            ht("Show Player Usernames", hm.Show, "Username"), ht("Show Player Toon Icons", hm.Show, "Icon"),
+            ht("Show Player Contribution", hm.Show, "Contribution"),
+        } }
     end
 
     if it.PerItem then
@@ -9060,10 +9380,10 @@ local function buildESPPage()
         Presents = "Presents", ["Twisted Coal's Satchel"] = "CoalSatchel", ["Wrapping Tape Supplies"] = "WrappingTape", ["Trick or Treat Doors"] = "Doors",
         Items = "Items", ["Twisted Sprout's Tendrils"] = "Tendrils", ["Twisted Blot's Hands"] = "BlotHands", ["Twisted Razzle & Dazzle's Vines"] = "RazzleVines",
         ["Twisted Astro's Hallucinations"] = "AstroHallucinations", ["Ichor Puddles"] = "IchorPuddles", ["Ichor And Ambrosia Flasks"] = "Flasks" }
-    do      -- Twisted Hover Info belongs right after Twisteds (it was built next to the item cards, which split the Items group in two)
+    for _, pair in ipairs({ { "Twisted Hover Info", "Twisteds" }, { "Machine Hover Info", "Machines" } }) do      -- hover sections sit right after the section they belong to
         local from, to
         for i, sec in ipairs(secs) do
-            if sec.title == "Twisted Hover Info" then from = i elseif sec.title == "Twisteds" then to = i end
+            if sec.title == pair[1] then from = i elseif sec.title == pair[2] then to = i end
         end
         if from and to then
             local sec = table.remove(secs, from)
@@ -10027,6 +10347,7 @@ local function buildWorldPage()
             { t = "text", text = "Noclip here works on the map, not on you. With Everything Except Floors on (the default), it turns off collision for walls, props, machines and doors all over the map, not just the room you're in (the elevator too). Floors and stairs stay solid, and so do all characters (you, other players and Twisteds), so you won't fall through the world. The fake elevator in Labs gets turned off too, but the real one is left alone. Smart Floors (needs Everything Except Floors) also keeps solid any flat surface level with your feet, even if the game gave it a weird name. It finds them from where you stand, so it follows you between levels. Everything goes back to normal when you turn it off, and it starts off unless a config you load turns it on."},
             { t = "toggle", text = "Noclip", get = function() return SP.noclipOn() end,
                 set = function(v) SP.setNoclip(v); toast(v and "Noclip on." or "Noclip off, collisions restored.", "info") end },
+            { t = "toggle", text = "Legacy Whole-Map Method", get = function() return SP.noclipLegacy() end, set = function(v) SP.setNoclipLegacy(v) end },
             { t = "toggle", text = "Everything Except Floors", get = function() return SP.noclipAll() end, set = function(v) SP.setNoclipAll(v) end },
             { t = "toggle", text = "Smart Floors (Keep Whatever Is At Your Feet)", get = function() return SP.noclipSmart() end, set = function(v) SP.setNoclipSmart(v) end },
             { t = "toggle", text = "Include Walls Folders (Keeps Floors)", get = function() return SP.noclipWalls() end,
@@ -10248,9 +10569,10 @@ local function buildAutomationPage()
 end
 
 Features.world = {
-    serialize = function() return { Walls = SP.noclipWalls(), NoclipEverything = SP.noclipAll(), Names = worldNames, FullbrightLevel = SP.fullbrightLevel() } end,        -- the Noclip and Fullbright switches are saved by the "switches" entry
+    serialize = function() return { Walls = SP.noclipWalls(), NoclipEverything = SP.noclipAll(), Legacy = SP.noclipLegacy(), Names = worldNames, FullbrightLevel = SP.fullbrightLevel() } end,        -- the Noclip and Fullbright switches are saved by the "switches" entry
     apply = function(data)
         if type(data) ~= "table" then return end
+        if type(data.Legacy) == "boolean" then SP.setNoclipLegacy(data.Legacy) end
         if type(data.Walls) == "boolean" then SP.setNoclipWalls(data.Walls) end
         if type(data.NoclipEverything) == "boolean" then SP.setNoclipAll(data.NoclipEverything) end
         if type(data.Names) == "string" then worldNames = data.Names; SP.setNoclipNames(worldNames) end
@@ -18210,7 +18532,7 @@ local ESP_GROUPS = {
     ["Machines"] = { g = "Objects" }, ["Twisted Gigi's Stash"] = { g = "Objects", r = "Gigi's Stash" }, ["Star Pillows"] = { g = "Objects" },
     ["Bookshelves"] = { g = "Objects" }, ["Presents"] = { g = "Objects" }, ["Twisted Coal's Satchel"] = { g = "Objects", r = "Coal's Satchel" }, ["Wrapping Tape Supplies"] = { g = "Objects", r = "Wrapping Tape" }, ["Trick or Treat Doors"] = { g = "Objects" }, ["Elevator"] = { g = "Objects" },
     ["Glitter Glue Puddle"] = { g = "Objects", r = "Glitter Glue" },
-    ["Items"] = { g = "Items" }, ["Item Colors"] = { g = "Items" }, ["Item Hover Info"] = { g = "Items", r = "Item Hover" }, ["Twisted Hover Info"] = { g = "Twisteds", r = "Twisted Hover" },
+    ["Items"] = { g = "Items" }, ["Item Colors"] = { g = "Items" }, ["Item Hover Info"] = { g = "Items", r = "Item Hover" }, ["Twisted Hover Info"] = { g = "Twisteds", r = "Twisted Hover" }, ["Machine Hover Info"] = { g = "Objects", r = "Machine Hover" },
     ["Twisted Sprout's Tendrils"] = { g = "Hazards", r = "Sprout's Tendrils" },   -- the full name is 25 characters, too wide for the rail in most skins
     ["Twisted Blot's Hands"] = { g = "Hazards", r = "Blot's Hands" },
     ["Twisted Razzle & Dazzle's Vines"] = { g = "Hazards", r = "Razzle's Vines" },   -- the full name is 156px wide in some skins, the rail text area is 148px
