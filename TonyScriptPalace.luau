@@ -293,6 +293,7 @@ local Cfg = {
         } },
         Doors      = { Enabled = true, Fill = true, Color = C(255, 128, 0), HideUsed = false },
         Presents   = { Enabled = true, Fill = true, Color = "Christmas", Carried = true, CarriedSelf = true, CarriedColor = C(0, 255, 0) },   -- the Christmas26Present models in the room's Christmas26Presents folder; Carried = also the CarriedPresent model on whoever holds one (same green as the Toons ESP)
+        CoalSatchel = { Enabled = true, Fill = true, Color = "Christmas" },   -- Twisted Coal's CoalSatchel model
         WrappingTape = { Enabled = true, Fill = true, Color = "Christmas" },   -- the Wrapping Tape Supplies (ChristmasToken)
         StarPillows = { Enabled = true, Fill = true, Mode = "All", Color = C(0, 0, 255), OtherDiff = false, OtherColor = C(255, 0, 255),
             ShowTwisted = true, TwistedColor = C(255, 0, 0) },
@@ -651,6 +652,15 @@ do
                         if p.Name == "Christmas26Present" then add(p, cats.Presents.Color, "Presents") end
                     end
                 end
+            end
+            if cats.CoalSatchel.Enabled then
+                for _, n in ipairs({ "HolidayPickups", "Items", "FreeArea" }) do
+                    local f = room:FindFirstChild(n)
+                    local s = f and f:FindFirstChild("CoalSatchel")
+                    if s then add(s, cats.CoalSatchel.Color, "CoalSatchel") end
+                end
+                local s = room:FindFirstChild("CoalSatchel")      -- it normally sits directly in the room
+                if s then add(s, cats.CoalSatchel.Color, "CoalSatchel") end
             end
             if cats.WrappingTape.Enabled then
                 local function takeTokens(folder)
@@ -8495,7 +8505,7 @@ local function pretty(n) return ITEM_LABELS[n] or (n:gsub("(%l)(%u)", "%1 %2")) 
 
 local function resetESPColors()
     local c, d = Cfg.Categories, DEF.Categories
-    for _, k in ipairs({ "Players", "Twisteds", "Ichorlings", "GlitterGlue", "Tendrils", "BlotHands", "RazzleVines", "IchorPuddles", "GigiStash", "Elevator", "Doors", "Bookshelves", "StarPillows", "AstroHallucinations", "Flasks", "Presents", "WrappingTape" }) do c[k].Color = d[k].Color end
+    for _, k in ipairs({ "Players", "Twisteds", "Ichorlings", "GlitterGlue", "Tendrils", "BlotHands", "RazzleVines", "IchorPuddles", "GigiStash", "Elevator", "Doors", "Bookshelves", "StarPillows", "AstroHallucinations", "Flasks", "Presents", "CoalSatchel", "WrappingTape" }) do c[k].Color = d[k].Color end
     c.Presents.CarriedColor = d.Presents.CarriedColor
     c.Elevator.FakeColor = d.Elevator.FakeColor
     for _, k in ipairs({ "Ichor", "Ambrosia", "Low", "Half" }) do c.Flasks[k] = d.Flasks[k] end
@@ -8628,6 +8638,9 @@ local function buildESPPage()
         tg("Highlight My Carried Present", cats.Presents, "CarriedSelf"),
         cl("Carried Present Color", cats.Presents, "CarriedColor", DEF.Categories.Presents),
         { t = "text", text = "The presents lying around the Christmas map (Christmas26Present). Highlight Carried Presents also outlines the present a Toon is holding (the CarriedPresent model), in its own color: green by default, the same as the Toons ESP." },
+    } }
+    secs[#secs + 1] = { title = "Twisted Coal's Satchel", controls = {
+        tg("Enabled", cats.CoalSatchel, "Enabled"), tg("Fill", cats.CoalSatchel, "Fill"), cl("Color", cats.CoalSatchel, "Color", DEF.Categories.CoalSatchel),
     } }
     secs[#secs + 1] = { title = "Wrapping Tape Supplies", controls = {
         tg("Enabled", cats.WrappingTape, "Enabled"), tg("Fill", cats.WrappingTape, "Fill"), cl("Color", cats.WrappingTape, "Color", DEF.Categories.WrappingTape),
@@ -17874,7 +17887,7 @@ local ESP_GROUPS = {
     ["Ichorlings"] = { g = "Players" },
     ["Twisteds"] = { g = "Twisteds" },
     ["Machines"] = { g = "Objects" }, ["Twisted Gigi's Stash"] = { g = "Objects", r = "Gigi's Stash" }, ["Star Pillows"] = { g = "Objects" },
-    ["Bookshelves"] = { g = "Objects" }, ["Presents"] = { g = "Objects" }, ["Wrapping Tape Supplies"] = { g = "Objects", r = "Wrapping Tape" }, ["Trick or Treat Doors"] = { g = "Objects" }, ["Elevator"] = { g = "Objects" },
+    ["Bookshelves"] = { g = "Objects" }, ["Presents"] = { g = "Objects" }, ["Twisted Coal's Satchel"] = { g = "Objects", r = "Coal's Satchel" }, ["Wrapping Tape Supplies"] = { g = "Objects", r = "Wrapping Tape" }, ["Trick or Treat Doors"] = { g = "Objects" }, ["Elevator"] = { g = "Objects" },
     ["Glitter Glue Puddle"] = { g = "Objects", r = "Glitter Glue" },
     ["Items"] = { g = "Items" }, ["Item Colors"] = { g = "Items" }, ["Item Hover Info"] = { g = "Items", r = "Item Hover" },
     ["Twisted Sprout's Tendrils"] = { g = "Hazards", r = "Sprout's Tendrils" },   -- the full name is 25 characters, too wide for the rail in most skins
