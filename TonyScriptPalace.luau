@@ -292,7 +292,7 @@ local Cfg = {
             QuadFull = C(255, 255, 0),    -- quad machine with all 4 slots taken
         } },
         Doors      = { Enabled = true, Fill = true, Color = C(255, 128, 0), HideUsed = false },
-        Presents   = { Enabled = true, Fill = true, Color = "Christmas", Carried = true, CarriedColor = C(0, 255, 0) },   -- the Christmas26Present models in the room's Christmas26Presents folder; Carried = also the CarriedPresent model on whoever holds one (same green as the Toons ESP)
+        Presents   = { Enabled = true, Fill = true, Color = "Christmas", Carried = true, CarriedSelf = true, CarriedColor = C(0, 255, 0) },   -- the Christmas26Present models in the room's Christmas26Presents folder; Carried = also the CarriedPresent model on whoever holds one (same green as the Toons ESP)
         WrappingTape = { Enabled = true, Fill = true, Color = "Christmas" },   -- the Wrapping Tape Supplies (ChristmasToken)
         StarPillows = { Enabled = true, Fill = true, Mode = "All", Color = C(0, 0, 255), OtherDiff = false, OtherColor = C(255, 0, 255),
             ShowTwisted = true, TwistedColor = C(255, 0, 0) },
@@ -450,6 +450,30 @@ do
         local function add(inst, color, cat)
             if color and validTarget(inst) then desired[inst] = { color = color, cat = cat } end
         end
+
+        -- A part is drawn by ONE Highlight only, and the CarriedPresent sits inside the Toon's model, so a Highlight on the whole Toon would
+        -- swallow the present's own Highlight. When a carried present is going to be highlighted, the Toon is therefore highlighted piece by
+        -- piece (everything except the CarriedPresent), which leaves the present free for its own color.
+        local function carriedFor(m)
+            local pc = cats.Presents
+            if not m or not (pc.Enabled and pc.Carried) then return nil end
+            local isSelf = m == LP.Character or m.Name == LP.Name or m.Name == LP.DisplayName
+            if isSelf and not pc.CarriedSelf then return nil end
+            return m:FindFirstChild("CarriedPresent")
+        end
+        local function addToon(m)
+            local cp = carriedFor(m)
+            if not cp then add(m, cats.Players.Color, "Players"); return end
+            local function walk(parent, depth)
+                for _, c in ipairs(parent:GetChildren()) do
+                    if c ~= cp then
+                        if validTarget(c) then add(c, cats.Players.Color, "Players")
+                        elseif depth < 2 then walk(c, depth + 1) end
+                    end
+                end
+            end
+            walk(m, 0)
+        end
         local cats = Cfg.Categories
         -- Twisted Sprout's tendrils are cloned into the room while the floor runs: into its FreeArea folder, or straight into the room when it has none
         local function addTendrils(folder)
@@ -465,12 +489,12 @@ do
                 for _, m in ipairs(f:GetChildren()) do
                     if m:IsA("Model") then
                         local isSelf = m.Name == LP.Name or m.Name == LP.DisplayName or m == LP.Character
-                        if selfOn or not isSelf then add(m, cats.Players.Color, "Players") end
+                        if selfOn or not isSelf then addToon(m) end
                     end
                 end
             end
             if selfOn and LP.Character and LP.Character:IsDescendantOf(Workspace) then
-                add(LP.Character, cats.Players.Color, "Players")
+                addToon(LP.Character)
             end
         end
 
@@ -720,7 +744,7 @@ do
         end
 
         if cats.Presents.Enabled and cats.Presents.Carried then      -- a CarriedPresent model sits inside the model of whoever is holding a present
-            local function carried(m) local cp = m and m:FindFirstChild("CarriedPresent"); if cp then add(cp, cats.Presents.CarriedColor, "Presents") end end
+            local function carried(m) local cp = carriedFor(m); if cp then add(cp, cats.Presents.CarriedColor, "Presents") end end
             local f = Workspace:FindFirstChild("InGamePlayers")
             if f then for _, m in ipairs(f:GetChildren()) do carried(m) end end
             carried(LP.Character)
@@ -8012,6 +8036,7 @@ UI.hints = {
     ["Hide Completed Machines"] = "Finished machines stop glowing, so you only see the ones left.",
     ["Hide Used Doors"] = "Used Trick or Treat doors lose their highlight.",
     ["Highlight Carried Presents"] = "Also outlines the present a Toon is carrying, in the color below.",
+    ["Highlight My Carried Present"] = "Also outlines the present you are carrying yourself.",
     ["Carried Present Color"] = "Color of the present a Toon is carrying. Green by default, like the Toons ESP.",
     ["Force Quit Machine When A Twisted Chases You"] = "Takes you off the machine the moment a Twisted (not Dessa) is chasing you, even mid skill check.",
     ["Auto Ability"] = "Uses your ability for you, as soon as it's ready or only when the conditions you pick are met.",
@@ -8600,6 +8625,7 @@ local function buildESPPage()
     secs[#secs + 1] = { title = "Presents", controls = {
         tg("Enabled", cats.Presents, "Enabled"), tg("Fill", cats.Presents, "Fill"), cl("Color", cats.Presents, "Color", DEF.Categories.Presents),
         tg("Highlight Carried Presents", cats.Presents, "Carried"),
+        tg("Highlight My Carried Present", cats.Presents, "CarriedSelf"),
         cl("Carried Present Color", cats.Presents, "CarriedColor", DEF.Categories.Presents),
         { t = "text", text = "The presents lying around the Christmas map (Christmas26Present). Highlight Carried Presents also outlines the present a Toon is holding (the CarriedPresent model), in its own color: green by default, the same as the Toons ESP." },
     } }
