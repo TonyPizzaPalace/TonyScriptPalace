@@ -327,7 +327,7 @@ end
 -- and a category uses the General transparencies unless its "Custom Transparency" is on.
 Cfg.OutlineCustom, Cfg.OutlineColor = false, C(255, 255, 255)
 for _, cat in pairs(Cfg.Categories) do
-    cat.OutlineCustom, cat.OutlineColor = false, C(255, 255, 255)
+    cat.OutlineCustom, cat.OutlineColor = false, cat.Color or (cat.Colors and cat.Colors.Incomplete) or C(255, 255, 255)   -- starts out matching the fill
     cat.TransCustom, cat.FillTransparency, cat.OutlineTransparency = false, Cfg.FillTransparency, Cfg.OutlineTransparency
 end
 ESP.OutlineSet = {}      -- [Highlight] = a fixed Color3 or an animated mode name, for highlights whose outline has its own color
@@ -464,7 +464,7 @@ do
         -- swallow the present's own Highlight. When a carried present is going to be highlighted, the Toon is therefore highlighted piece by
         -- piece (everything except the CarriedPresent), which leaves the present free for its own color.
         local function carriedFor(m)
-            local pc = cats.Presents
+            local pc = Cfg.Categories.Presents
             if not m or not (pc.Enabled and pc.Carried) then return nil end
             local isSelf = m == LP.Character or m.Name == LP.Name or m.Name == LP.DisplayName
             if isSelf and not pc.CarriedSelf then return nil end
@@ -472,11 +472,11 @@ do
         end
         local function addToon(m)
             local cp = carriedFor(m)
-            if not cp then add(m, cats.Players.Color, "Players"); return end
+            if not cp then add(m, Cfg.Categories.Players.Color, "Players"); return end
             local function walk(parent, depth)
                 for _, c in ipairs(parent:GetChildren()) do
                     if c ~= cp then
-                        if validTarget(c) then add(c, cats.Players.Color, "Players")
+                        if validTarget(c) then add(c, Cfg.Categories.Players.Color, "Players")
                         elseif depth < 2 then walk(c, depth + 1) end
                     end
                 end
@@ -8803,7 +8803,13 @@ local function buildESPPage()
         if c then
             local d = DEF.Categories[key]
             local n = #sec.controls
-            sec.controls[n + 1] = tg("Custom Outline Color", c, "OutlineCustom")
+            sec.controls[n + 1] = { t = "toggle", text = "Custom Outline Color", get = function() return c.OutlineCustom end, set = function(v)
+                if v and not c.OutlineCustom then      -- start from the current fill color, so switching it on changes nothing until you pick another
+                    local fill = c.Color or (c.Colors and c.Colors.Incomplete)
+                    if fill ~= nil then c.OutlineColor = fill end
+                end
+                c.OutlineCustom = v; espDirty = true
+            end }
             sec.controls[n + 2] = cl("Outline Color", c, "OutlineColor", d)
             sec.controls[n + 3] = tg("Custom Transparency", c, "TransCustom")
             sec.controls[n + 4] = sl("Fill Transparency", c, "FillTransparency", 0, 1, 2)
