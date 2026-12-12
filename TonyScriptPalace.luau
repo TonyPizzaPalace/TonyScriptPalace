@@ -256,7 +256,7 @@ local rainbowSw = setmetatable({}, { __mode = "k" })    -- [swatch Frame] = mode
 local ITEM_GROUPS = {
     { C(255, 128, 0),   { "Stopwatch", "SkillCheckCandy" } },
     { "Halloween",      { "Pumpkin", "DandyCorn" } },                 -- orange and purple
-    { "Christmas",      { "ChristmasCookie", "OrnamentCollectibleItem" } },          -- red and green
+    { "Christmas",      { "ChristmasCookie", "OrnamentCollectibleItem", "Capsule" } },          -- red and green
     { C(255, 255, 255), { "Tape", "ResearchCapsule" } },
     { C(255, 128, 192), { "Gumball", "Jawbreaker" } },        -- the game calls them "Gumball" internally (shown as "Gumballs")
     { C(192, 255, 0),   { "Chocolate", "ChocolateBox" } },
@@ -292,7 +292,7 @@ local Cfg = {
             QuadFull = C(255, 255, 0),    -- quad machine with all 4 slots taken
         } },
         Doors      = { Enabled = true, Fill = true, Color = C(255, 128, 0), HideUsed = false },
-        Presents   = { Enabled = true, Fill = true, Color = "Christmas", Carried = true, CarriedSelf = true, CarriedColor = C(0, 255, 0) },   -- the Christmas26Present models in the room's Christmas26Presents folder; Carried = also the CarriedPresent model on whoever holds one (same green as the Toons ESP)
+        Presents   = { Enabled = true, Fill = true, Color = "Christmas", Carried = true, CarriedColor = C(0, 255, 0) },   -- the Christmas26Present models in the room's Christmas26Presents folder; Carried = also the CarriedPresentTrail models in Workspace.Christmas26CarryTrail (same green as the Toons ESP)
         CoalSatchel = { Enabled = true, Fill = true, Color = "Christmas" },   -- Twisted Coal's CoalSatchel model
         WrappingTape = { Enabled = true, Fill = true, Color = "Christmas" },   -- the Wrapping Tape Supplies (ChristmasToken)
         StarPillows = { Enabled = true, Fill = true, Mode = "All", Color = C(0, 0, 255), OtherDiff = false, OtherColor = C(255, 0, 255),
@@ -460,29 +460,6 @@ do
             if color and validTarget(inst) then desired[inst] = { color = color, cat = cat } end
         end
 
-        -- A part is drawn by ONE Highlight only, and the CarriedPresent sits inside the Toon's model, so a Highlight on the whole Toon would
-        -- swallow the present's own Highlight. When a carried present is going to be highlighted, the Toon is therefore highlighted piece by
-        -- piece (everything except the CarriedPresent), which leaves the present free for its own color.
-        local function carriedFor(m)
-            local pc = Cfg.Categories.Presents
-            if not m or not (pc.Enabled and pc.Carried) then return nil end
-            local isSelf = m == LP.Character or m.Name == LP.Name or m.Name == LP.DisplayName
-            if isSelf and not pc.CarriedSelf then return nil end
-            return m:FindFirstChild("CarriedPresent")
-        end
-        local function addToon(m)
-            local cp = carriedFor(m)
-            if not cp then add(m, Cfg.Categories.Players.Color, "Players"); return end
-            local function walk(parent, depth)
-                for _, c in ipairs(parent:GetChildren()) do
-                    if c ~= cp then
-                        if validTarget(c) then add(c, Cfg.Categories.Players.Color, "Players")
-                        elseif depth < 2 then walk(c, depth + 1) end
-                    end
-                end
-            end
-            walk(m, 0)
-        end
         local cats = Cfg.Categories
         -- Twisted Sprout's tendrils are cloned into the room while the floor runs: into its FreeArea folder, or straight into the room when it has none
         local function addTendrils(folder)
@@ -498,12 +475,12 @@ do
                 for _, m in ipairs(f:GetChildren()) do
                     if m:IsA("Model") then
                         local isSelf = m.Name == LP.Name or m.Name == LP.DisplayName or m == LP.Character
-                        if selfOn or not isSelf then addToon(m) end
+                        if selfOn or not isSelf then add(m, cats.Players.Color, "Players") end
                     end
                 end
             end
             if selfOn and LP.Character and LP.Character:IsDescendantOf(Workspace) then
-                addToon(LP.Character)
+                add(LP.Character, cats.Players.Color, "Players")
             end
         end
 
@@ -761,11 +738,13 @@ do
             end
         end
 
-        if cats.Presents.Enabled and cats.Presents.Carried then      -- a CarriedPresent model sits inside the model of whoever is holding a present
-            local function carried(m) local cp = carriedFor(m); if cp then add(cp, cats.Presents.CarriedColor, "Presents") end end
-            local f = Workspace:FindFirstChild("InGamePlayers")
-            if f then for _, m in ipairs(f:GetChildren()) do carried(m) end end
-            carried(LP.Character)
+        if cats.Presents.Enabled and cats.Presents.Carried then      -- the presents Toons drag behind them: Workspace.Christmas26CarryTrail.CarriedPresentTrail
+            local f = Workspace:FindFirstChild("Christmas26CarryTrail")
+            if f then
+                for _, tr in ipairs(f:GetChildren()) do
+                    if tr.Name == "CarriedPresentTrail" then add(tr, cats.Presents.CarriedColor, "Presents") end
+                end
+            end
         end
         if cats.WrappingTape.Enabled then       -- the game also tags the supplies, so ones that sit somewhere unexpected are still found
             for _, t in ipairs(game:GetService("CollectionService"):GetTagged("Christmas26Token")) do
@@ -1139,8 +1118,18 @@ Features.hoverinfo = (function()
         Enabled = false, ThroughWalls = true,
         Anchor = "On Item", Scale = 1,
         UseColor = false, Color = C(255, 255, 255),      -- off = same color the item has in the Items ESP
-        Show = { Name = true, Icon = true },
+        Show = { Name = true, Icon = true, Research = true },
+        HideFullName = false, HideFullPct = false,      -- Research Capsules: hide the Twisted's name / the percentage once your Research on it is 100%
     }
+    -- and for Twisteds on the floor (hover one to see its name, speeds, chase interest and your Research on it)
+    local HIT = {
+        Enabled = false, ThroughWalls = true,
+        Anchor = "On Twisted", Scale = 1,
+        UseColor = false, Color = C(255, 255, 255),      -- off = same color as the Twisteds ESP
+        Show = { Name = true, Icon = true, Interest = true, Patrol = true, Chase = true, Research = true },
+        HideFullPct = false,                              -- hide the Research line once it is 100%
+    }
+    local TW_ANCHORS = { "On Twisted", "Above Twisted", "At Cursor" }
     local ITEM_ANCHORS = { "On Item", "Above Item", "At Cursor" }
     local ANCHORS = { "On Toon", "On Root Part", "Above Toon", "At Cursor" }     -- a Toon's HumanoidRootPart sits at its feet, so On Root Part is low until Card Height raises it
     local HEART_STYLES = { "Fancy", "Simple" }
@@ -1495,7 +1484,8 @@ Features.hoverinfo = (function()
     end
 
     local api = { Config = HI, ANCHORS = ANCHORS, HEART_STYLES = HEART_STYLES, force = nil, current = nil,
-        Items = HII, ITEM_ANCHORS = ITEM_ANCHORS, forceItem = nil, currentItem = nil }
+        Items = HII, ITEM_ANCHORS = ITEM_ANCHORS, forceItem = nil, currentItem = nil,
+        Twisteds = HIT, TW_ANCHORS = TW_ANCHORS, forceTwisted = nil, currentTwisted = nil }
     local cur
     local function hide() panel.Visible = false; cur = nil; api.current = nil end
     local warned = false
@@ -1576,6 +1566,50 @@ Features.hoverinfo = (function()
         return typeof(c) == "Color3" and c or WHITE
     end
 
+    -- Twisteds: the game's MonsterData modules ("YattaMonster" ...) hold the display name and icon, and the Research values use the same keys.
+    -- Some models are named differently (TwistedDessa, TwistedDioda, BlueBobette), so a model name is turned into its key first.
+    local function monsterKeyOf(name)
+        if type(name) ~= "string" or name == "" or name == "BlueBobette" then return nil end      -- HM-001-EX-01 is not Twisted Bobette: it has no MonsterData or Research entry
+        local md = RS:FindFirstChild("MonsterData")
+        if md and md:FindFirstChild(name) then return name end
+        local base = (name:gsub("^Twisted", ""):gsub("Monster$", ""))
+        if md and md:FindFirstChild(base .. "Monster") then return base .. "Monster" end
+        if base:find("Bobette") then return "BobetteMonster" end
+        return nil
+    end
+    local function monsterData(key)
+        local md = RS:FindFirstChild("MonsterData")
+        return moduleData(md and key and md:FindFirstChild(key))
+    end
+    local function monsterTitle(model, key)
+        if model and model.Name == "BlueBobette" then return "HM-001-EX-01" end      -- a separate entity from Twisted Bobette (BobetteMonster)
+        local d = monsterData(key)
+        if d and type(d.Name) == "string" and d.Name ~= "" then return d.Name end
+        local raw = key or (model and model.Name) or "?"
+        return (raw:gsub("^Twisted", ""):gsub("Monster$", ""):gsub("(%l)(%u)", "%1 %2"))
+    end
+    local function researchPct(key)       -- your Research on that Twisted: PlayerData.<your id>.Research.<key>
+        local pd = RS:FindFirstChild("PlayerData")
+        local mine = pd and pd:FindFirstChild(tostring(LP.UserId))
+        local rf = mine and mine:FindFirstChild("Research")
+        local v = key and rf and rf:FindFirstChild(key)
+        if v and v:IsA("NumberValue") then return math.floor(v.Value * 10 + 0.5) / 10 end
+        return nil
+    end
+    local function researchLine(m)      -- ResearchCapsule: which Twisted it is about (Prompt.Monster) and how much of its Research you have
+        if m.Name ~= "ResearchCapsule" or not HII.Show.Research then return nil end
+        local prompt = m:FindFirstChild("Prompt")
+        local mon = prompt and prompt:FindFirstChild("Monster")
+        local key = mon and mon:IsA("StringValue") and monsterKeyOf(mon.Value)
+        if not key then return nil end
+        local pct = researchPct(key)
+        local full = pct ~= nil and pct >= 100
+        local name = (not (full and HII.HideFullName)) and monsterTitle(nil, key) or nil
+        local pc = (pct ~= nil and not (full and HII.HideFullPct)) and ("(" .. pct .. "%)") or nil
+        if name and pc then return name .. " " .. pc end
+        return name or pc
+    end
+
     local itemCache, itemAt = {}, 0
     local function allItems()        -- refreshed twice a second: the Items folder of every room, and the shop slots in the elevators
         local now = os.clock()
@@ -1650,6 +1684,203 @@ Features.hoverinfo = (function()
         return r ~= nil and not r.Instance:IsDescendantOf(i)
     end
 
+    local tpanel = Instance.new("Frame")
+    tpanel.Name = "TwistedCard"; tpanel.BackgroundTransparency = 1; tpanel.AutomaticSize = Enum.AutomaticSize.XY
+    tpanel.Size = UDim2.new(); tpanel.Visible = false; tpanel.Parent = gui
+    local tlist = Instance.new("UIListLayout")
+    tlist.FillDirection = Enum.FillDirection.Vertical; tlist.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    tlist.SortOrder = Enum.SortOrder.LayoutOrder; tlist.Padding = UDim.new(0, 2); tlist.Parent = tpanel
+    local thead = Instance.new("Frame")
+    thead.Name = "Head"; thead.BackgroundTransparency = 1; thead.AutomaticSize = Enum.AutomaticSize.XY; thead.Size = UDim2.new()
+    thead.LayoutOrder = 1; thead.Visible = false; thead.Parent = tpanel
+    local theadList = Instance.new("UIListLayout")
+    theadList.FillDirection = Enum.FillDirection.Horizontal; theadList.VerticalAlignment = Enum.VerticalAlignment.Center
+    theadList.HorizontalAlignment = Enum.HorizontalAlignment.Center; theadList.SortOrder = Enum.SortOrder.LayoutOrder
+    theadList.Padding = UDim.new(0, 4); theadList.Parent = thead
+    local tIcon, tName = mkIcon(thead, 1), mkText(thead, 2)
+    local tLine = { Interest = mkText(tpanel, 2), Patrol = mkText(tpanel, 3), Chase = mkText(tpanel, 4), Research = mkText(tpanel, 5) }
+
+    -- Twisteds on the floor: Workspace.CurrentRoom.<room>.Monsters
+    local twCache, twAt = {}, 0
+    local function allTwisteds()
+        local now = os.clock()
+        if now - twAt < 0.5 then return twCache end
+        twAt = now
+        local out = {}
+        local cr = Workspace:FindFirstChild("CurrentRoom")
+        for _, room in ipairs(cr and cr:GetChildren() or {}) do
+            local f = room:FindFirstChild("Monsters")
+            for _, m in ipairs(f and f:GetChildren() or {}) do
+                if m:IsA("Model") then out[#out + 1] = m end
+            end
+        end
+        twCache = out
+        return out
+    end
+    local function chaserNum(m, name)
+        local c = m:FindFirstChild("Chaser")
+        local v = c and c:FindFirstChild(name)
+        return v and v:IsA("NumberValue") and v.Value or nil
+    end
+    local function isChasing(m)
+        if m:GetAttribute("Chasing") == true then return true end
+        local b = m:FindFirstChild("Chasing")
+        return b ~= nil and b:IsA("BoolValue") and b.Value == true
+    end
+    local function lostInterest(m)
+        if m:GetAttribute("LostInterest") == true then return true end
+        local b = m:FindFirstChild("LostInterest")
+        return b ~= nil and b:IsA("BoolValue") and b.Value == true
+    end
+    -- The interest timer: if the game exposes a number with "interest" in its name (other than the InterestTime setting) that is used; otherwise it is
+    -- estimated: while a Twisted is chasing and cannot see its target (out of VisionRadius or behind a wall) the Chaser's InterestTime counts down, and it
+    -- resets whenever the target is seen again.
+    local interest = setmetatable({}, { __mode = "k" })
+    local function exposedInterest(m)
+        for k, v in pairs(m:GetAttributes()) do
+            if type(v) == "number" then
+                local l = k:lower()
+                if l:find("interest") and l ~= "interesttime" and not l:find("^lost") then return v end
+            end
+        end
+        return nil
+    end
+    local function tickInterest(dt, cam)
+        for _, m in ipairs(allTwisteds()) do
+            if m.Parent and isChasing(m) and not lostInterest(m) then
+                local maxT = chaserNum(m, "InterestTime") or (monsterData(monsterKeyOf(m.Name)) or {}).InterestTime
+                if maxT then
+                    local tv = m:FindFirstChild("ChasingValue")
+                    local tgt = tv and tv:IsA("ObjectValue") and tv.Value
+                    local seen = true
+                    local mr, tr = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart, nil
+                    if typeof(tgt) == "Instance" then
+                        local tm = tgt:IsA("Player") and tgt.Character or tgt
+                        tr = tm and (tm:FindFirstChild("HumanoidRootPart") or (tm:IsA("Model") and tm.PrimaryPart))
+                        if tr and tr:IsA("BasePart") then tr = tr else tr = nil end
+                    end
+                    if mr and tr then
+                        local o, d = mr.Position + Vector3.new(0, 2, 0), tr.Position - mr.Position
+                        local vr = chaserNum(m, "VisionRadius") or 60
+                        seen = d.Magnitude <= vr
+                        if seen then
+                            local rp = RaycastParams.new()
+                            rp.FilterType = Enum.RaycastFilterType.Exclude
+                            local ex = allToons(); ex[#ex + 1] = m
+                            rp.FilterDescendantsInstances = ex
+                            rp.IgnoreWater = true
+                            seen = Workspace:Raycast(o, tr.Position + Vector3.new(0, 2, 0) - o, rp) == nil
+                        end
+                    end
+                    local cur = interest[m]
+                    if seen or cur == nil then interest[m] = maxT else interest[m] = math.max(0, cur - dt) end
+                end
+            else
+                interest[m] = nil
+            end
+        end
+    end
+    local function twRect(m, cam)
+        local ok, cf, size = pcall(function() local c, s = m:GetBoundingBox(); return c, s end)
+        if not ok then return nil, nil end
+        if cam:WorldToViewportPoint(cf.Position).Z <= 0 then return nil, nil end
+        local x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
+        local h = size * 0.5
+        for sx = -1, 1, 2 do for sy = -1, 1, 2 do for sz = -1, 1, 2 do
+            local v = cam:WorldToViewportPoint(cf * Vector3.new(h.X * sx, h.Y * sy, h.Z * sz))
+            if v.Z > 0 then
+                if v.X < x0 then x0 = v.X end; if v.X > x1 then x1 = v.X end
+                if v.Y < y0 then y0 = v.Y end; if v.Y > y1 then y1 = v.Y end
+            end
+        end end end
+        if x0 == math.huge then return nil, nil end
+        return { x0 = x0, y0 = y0, x1 = x1, y1 = y1 }, cf.Position
+    end
+    local function numText(n) return (string.format("%.1f", n):gsub("%.0$", "")) end
+
+    local tcur
+    local function thide() tpanel.Visible = false; tcur = nil; api.currentTwisted = nil end
+    local function stepTwisted(mp, cam)       -- returns true while a Twisted's card is showing
+        if not HIT.Enabled then if tpanel.Visible then thide() end; return false end
+        local best, bestRect, bestPos, bestDist = nil, nil, nil, math.huge
+        local camPos = cam.CFrame.Position
+        for _, m in ipairs(allTwisteds()) do
+            if m.Parent and (api.forceTwisted == nil or api.forceTwisted == m) then
+                local r, pos = twRect(m, cam)
+                if r then
+                    local w, hh = math.max(r.x1 - r.x0, 28), math.max(r.y1 - r.y0, 28)
+                    local cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+                    r = { x0 = cx - w / 2, y0 = cy - hh / 2, x1 = cx + w / 2, y1 = cy + hh / 2 }
+                    local pd = (m == tcur) and 8 or 0
+                    local hit = api.forceTwisted == m or (mp.X >= r.x0 - pd and mp.X <= r.x1 + pd and mp.Y >= r.y0 - pd and mp.Y <= r.y1 + pd)
+                    if hit then
+                        local dist = (pos - camPos).Magnitude
+                        local clear = HIT.ThroughWalls or api.forceTwisted == m
+                        if not clear then
+                            local rp = RaycastParams.new()
+                            rp.FilterType = Enum.RaycastFilterType.Exclude
+                            local ex = allToons(); ex[#ex + 1] = m
+                            rp.FilterDescendantsInstances = ex
+                            rp.IgnoreWater = true
+                            clear = Workspace:Raycast(camPos, pos - camPos, rp) == nil
+                        end
+                        if dist < bestDist and clear then best, bestRect, bestPos, bestDist = m, r, pos, dist end
+                    end
+                end
+            end
+        end
+        if not best then if tpanel.Visible then thide() end; return false end
+        tcur = best; api.currentTwisted = best
+        local key = best.Name ~= "BlueBobette" and (monsterKeyOf(best.Name) or monsterKeyOf(valName(at(best, "Config", "ModuleName")) or valName(at(best, "Config", "CharacterName")) or "")) or nil
+        local d = monsterData(key) or {}
+        local col
+        if HIT.UseColor then col = HIT.Color else col = Cfg.Categories.Twisteds.Color end
+        if COLOR_MODES[col] then col = animColors[col] or WHITE end
+        if typeof(col) ~= "Color3" then col = WHITE end
+        local sc = HIT.Scale
+        local ts, isz = math.max(8, math.floor(16 * sc + 0.5)), math.max(8, math.floor(24 * sc + 0.5))
+        tlist.Padding = UDim.new(0, math.max(1, math.floor(2 * sc + 0.5)))
+        local icon = type(d.Icon) == "string" and d.Icon ~= "" and d.Icon or nil
+        local showName, showIcon = HIT.Show.Name, HIT.Show.Icon and icon ~= nil
+        tName.Visible = showName
+        if showName then tName.Text = monsterTitle(best, key); tName.TextSize = ts; tName.TextColor3 = col end
+        tIcon.Visible = showIcon
+        if showIcon then tIcon.Size = UDim2.fromOffset(isz, isz); if tIcon.Image ~= icon then tIcon.Image = icon end end
+        thead.Visible = showName or showIcon
+        local function line(l, text)
+            l.Visible = text ~= nil
+            if text then l.Text = text; l.TextSize = ts; l.TextColor3 = col end
+        end
+        local itx
+        if HIT.Show.Interest then
+            if lostInterest(best) then itx = "Lost interest"
+            elseif isChasing(best) then
+                local v = exposedInterest(best) or interest[best]
+                if v then itx = "Interest: " .. numText(v) .. "s" end
+            end
+        end
+        line(tLine.Interest, itx)
+        local pat = chaserNum(best, "PatrolSpeed") or d.WalkSpeed
+        local run = chaserNum(best, "RunSpeed") or d.RunSpeed
+        line(tLine.Patrol, HIT.Show.Patrol and pat and ("Patrol Speed: " .. numText(pat)) or nil)
+        line(tLine.Chase, HIT.Show.Chase and run and ("Chasing Speed: " .. numText(run)) or nil)
+        local rtx
+        if HIT.Show.Research and key then
+            local pct = researchPct(key)
+            if pct and not (pct >= 100 and HIT.HideFullPct) then rtx = "Research: " .. pct .. "%" end
+        end
+        line(tLine.Research, rtx)
+        if not (thead.Visible or itx or tLine.Patrol.Visible or tLine.Chase.Visible or rtx) then thide(); return false end
+        tpanel.Visible = true
+        local sz, vp = tpanel.AbsoluteSize, cam.ViewportSize
+        local pos
+        if HIT.Anchor == "At Cursor" then pos = Vector2.new(mp.X + 18, mp.Y + 18)
+        elseif HIT.Anchor == "Above Twisted" then pos = Vector2.new((bestRect.x0 + bestRect.x1) / 2 - sz.X / 2, bestRect.y0 - 4 - sz.Y)
+        else pos = Vector2.new((bestRect.x0 + bestRect.x1) / 2 - sz.X / 2, (bestRect.y0 + bestRect.y1) / 2 - sz.Y / 2) end
+        tpanel.Position = UDim2.fromOffset(math.floor(math.clamp(pos.X, 4, math.max(4, vp.X - sz.X - 4))), math.floor(math.clamp(pos.Y, 4, math.max(4, vp.Y - sz.Y - 4))))
+        return true
+    end
+
     local icur
     local function ihide() ipanel.Visible = false; icur = nil; api.currentItem = nil end
     local function stepItem(mp, cam)
@@ -1677,7 +1908,7 @@ Features.hoverinfo = (function()
         ilist.Padding = UDim.new(0, math.max(1, math.floor(4 * sc + 0.5)))
         local showName, showIcon = HII.Show.Name and nm ~= nil, HII.Show.Icon and icon ~= nil
         iText.Visible = showName
-        if showName then iText.Text = nm; iText.TextSize = ts; iText.TextColor3 = itemColor(best) end
+        if showName then local extra = researchLine(best); iText.Text = extra and (nm .. "\n" .. extra) or nm; iText.TextSize = ts; iText.TextColor3 = itemColor(best) end
         iIcon.Visible = showIcon
         if showIcon then iIcon.Size = UDim2.fromOffset(isz, isz); if iIcon.Image ~= icon then iIcon.Image = icon end end
         if not (showName or showIcon) then if ipanel.Visible then ihide() end; return end
@@ -1690,14 +1921,24 @@ Features.hoverinfo = (function()
         ipanel.Position = UDim2.fromOffset(math.floor(math.clamp(pos.X, 4, math.max(4, vp.X - sz.X - 4))), math.floor(math.clamp(pos.Y, 4, math.max(4, vp.Y - sz.Y - 4))))
     end
 
+    local lastTick = os.clock()
     connect(RunService.RenderStepped, function()
         local ok, err = pcall(function()
             local toonShown = step()
             local cam = Workspace.CurrentCamera
-            if toonShown or not cam then       -- a Toon you are pointing at wins over an item behind it
+            local now = os.clock()
+            local dt = math.min(now - lastTick, 0.5); lastTick = now
+            if cam and HIT.Enabled then tickInterest(dt, cam) end
+            if toonShown or not cam then       -- a Toon you are pointing at wins over a Twisted, and a Twisted over an item behind it
                 if ipanel.Visible then ihide() end
+                if tpanel.Visible then thide() end
             else
-                stepItem(UIS:GetMouseLocation(), cam)
+                local mp = UIS:GetMouseLocation()
+                if stepTwisted(mp, cam) then
+                    if ipanel.Visible then ihide() end
+                else
+                    stepItem(mp, cam)
+                end
             end
         end)
         if not ok and not warned then warned = true; warn("[Tony Script Palace Hover Info] " .. tostring(err)) end
@@ -1723,11 +1964,14 @@ Features.hoverinfo = (function()
             elseif type(v) == type(dst[k]) then dst[k] = v end
         end
     end
-    function api.serialize() local t = ser(HI); t.Items = ser(HII); return t end
+    function api.serialize() local t = ser(HI); t.Items = ser(HII); t.Twisteds = ser(HIT); return t end
     function api.apply(data)
         if type(data) ~= "table" then return end
         applyInto(HI, data)
         if type(data.Items) == "table" then applyInto(HII, data.Items) end
+        if type(data.Twisteds) == "table" then applyInto(HIT, data.Twisteds) end
+        if not table.find(TW_ANCHORS, HIT.Anchor) then HIT.Anchor = "On Twisted" end
+        HIT.Scale = math.clamp(tonumber(HIT.Scale) or 1, 0.5, 2)
         if not table.find(ITEM_ANCHORS, HII.Anchor) then HII.Anchor = "On Item" end
         HII.Scale = math.clamp(tonumber(HII.Scale) or 1, 0.5, 2)
         if not table.find(ANCHORS, HI.Anchor) then HI.Anchor = "On Toon" end
@@ -7528,6 +7772,8 @@ local GAME_COLORS = {
     { "Fishing Rod Blue", 61, 151, 220 }, { "Memory Locket Green", 168, 255, 160 }, { "Party Popper Pink", 255, 132, 203 },
     { "Trick or Treat Door Orange", 255, 150, 40 },
     { "Twisted Coal Satchel Flare Orange", 255, 120, 40 }, { "Twisted Coal Satchel Flare Yellow", 255, 225, 140 },
+    { "Present Yellow", 255, 215, 0 }, { "Twisted Coal Red", 190, 40, 15 }, { "Twisted Coal Orange", 255, 120, 40 },
+    { "Naughty Light Blue", 110, 190, 255 }, { "Naughty Light Blue 2", 150, 205, 255 },
     { "Default Green", 51, 117, 56 }, { "Default Lime", 0, 255, 0 }, { "Default Teal", 0, 158, 115 },
     { "Default Blue", 0, 114, 178 }, { "Default Light Blue", 37, 212, 247 }, { "Default Cyan", 36, 192, 206 },
     { "Default Red", 241, 48, 83 }, { "Default Magenta", 239, 0, 244 }, { "Default Pink", 239, 122, 187 },
@@ -8064,7 +8310,6 @@ UI.hints = {
     ["Hide Completed Machines"] = "Finished machines stop glowing, so you only see the ones left.",
     ["Hide Used Doors"] = "Used Trick or Treat doors lose their highlight.",
     ["Highlight Carried Presents"] = "Also outlines the present a Toon is carrying, in the color below.",
-    ["Highlight My Carried Present"] = "Also outlines the present you are carrying yourself.",
     ["Carried Present Color"] = "Color of the present a Toon is carrying. Green by default, like the Toons ESP.",
     ["Force Quit Machine When A Twisted Chases You"] = "Takes you off the machine the moment a Twisted (not Dessa) is chasing you, even mid skill check.",
     ["Auto Ability"] = "Uses your ability for you, as soon as it's ready or only when the conditions you pick are met.",
@@ -8518,7 +8763,7 @@ end
 --#endregion libs
 --#region page-esp
 -- Pages
-local ITEM_LABELS = { Gumball = "Gumballs", BonBon = "BonBon", ChristmasCookie = "ChristmasCookie", OrnamentCollectibleItem = "Ornament", DandyCorn = "DandyCorn", DandyEasterEggs = "DandyEasterEggs", BallOfWax = "BallOfWax" }   -- internal name -> shown name (anything else gets spaces put in: AlarmClock -> Alarm Clock)
+local ITEM_LABELS = { Gumball = "Gumballs", BonBon = "BonBon", ChristmasCookie = "ChristmasCookie", OrnamentCollectibleItem = "Ornament", Capsule = "Research Capsule (HM-001-EX-01)", DandyCorn = "DandyCorn", DandyEasterEggs = "DandyEasterEggs", BallOfWax = "BallOfWax" }   -- internal name -> shown name (anything else gets spaces put in: AlarmClock -> Alarm Clock)
 local function pretty(n) return ITEM_LABELS[n] or (n:gsub("(%l)(%u)", "%1 %2")) end
 
 local function resetESPColors()
@@ -8658,9 +8903,8 @@ local function buildESPPage()
     secs[#secs + 1] = { title = "Presents", controls = {
         tg("Enabled", cats.Presents, "Enabled"), tg("Fill", cats.Presents, "Fill"), cl("Color", cats.Presents, "Color", DEF.Categories.Presents),
         tg("Highlight Carried Presents", cats.Presents, "Carried"),
-        tg("Highlight My Carried Present", cats.Presents, "CarriedSelf"),
         cl("Carried Present Color", cats.Presents, "CarriedColor", DEF.Categories.Presents),
-        { t = "text", text = "The presents lying around the Christmas map (Christmas26Present). Highlight Carried Presents also outlines the present a Toon is holding (the CarriedPresent model), in its own color: green by default, the same as the Toons ESP." },
+        { t = "text", text = "The presents lying around the Christmas map (Christmas26Present). Highlight Carried Presents also outlines the presents Toons drag behind them (the CarriedPresentTrail models), in their own color: green by default, the same as the Toons ESP." },
     } }
     secs[#secs + 1] = { title = "Twisted Coal's Satchel", controls = {
         tg("Enabled", cats.CoalSatchel, "Enabled"), tg("Fill", cats.CoalSatchel, "Fill"), cl("Color", cats.CoalSatchel, "Color", DEF.Categories.CoalSatchel),
@@ -8718,6 +8962,25 @@ local function buildESPPage()
             { t = "color", text = "Item Hover Info Color", rainbow = true, get = function() return hi.Color end, set = function(v) hi.Color = v end,
                 default = function() return C(255, 255, 255) end },
             ht("Show Item Name", hi.Show, "Name"), ht("Show Item Icon", hi.Show, "Icon"),
+            ht("Show Research Capsule Twisted", hi.Show, "Research"),
+            ht("Hide Twisted Name At 100% Research", hi, "HideFullName"), ht("Hide Research Percentage At 100%", hi, "HideFullPct"),
+            { t = "text", text = "Hovering a Research Capsule adds a line like Twisted Yatta (34%): which Twisted the capsule is about and how much Research you have on it. The two Hide switches drop the name and / or the percentage once your Research on that Twisted is 100%." },
+        } }
+        local ht2 = H.Twisteds
+        secs[#secs + 1] = { title = "Twisted Hover Info", controls = {
+            ht("Enable Twisted Hover Info", ht2, "Enabled"),
+            { t = "text", text = "Point your mouse at a Twisted to see its name, how fast it patrols and chases, the chase interest timer, and your Research on it. The text uses the Twisteds ESP color unless you pick your own below. The interest timer is an estimate: while a Twisted chases and cannot see you, its Interest Time counts down." },
+            ht("Twisted Hover Through Walls", ht2, "ThroughWalls"),
+            { t = "dropdown", text = "Twisted Card Position", get = function() return ht2.Anchor end,
+                options = function() return H.TW_ANCHORS end, set = function(o) ht2.Anchor = o end },
+            { t = "slider", text = "Twisted Hover Info Size", min = 0.5, max = 2, dec = 2, get = function() return ht2.Scale end, set = function(v) ht2.Scale = v end },
+            ht("Custom Twisted Text Color", ht2, "UseColor"),
+            { t = "color", text = "Twisted Hover Info Color", rainbow = true, get = function() return ht2.Color end, set = function(v) ht2.Color = v end,
+                default = function() return C(255, 255, 255) end },
+            ht("Show Twisted Name", ht2.Show, "Name"), ht("Show Twisted Icon", ht2.Show, "Icon"),
+            ht("Show Interest Timer", ht2.Show, "Interest"), ht("Show Patrol Speed", ht2.Show, "Patrol"),
+            ht("Show Chasing Speed", ht2.Show, "Chase"), ht("Show Research", ht2.Show, "Research"),
+            ht("Hide Research At 100%", ht2, "HideFullPct"),
         } }
     end
 
@@ -8797,6 +9060,17 @@ local function buildESPPage()
         Presents = "Presents", ["Twisted Coal's Satchel"] = "CoalSatchel", ["Wrapping Tape Supplies"] = "WrappingTape", ["Trick or Treat Doors"] = "Doors",
         Items = "Items", ["Twisted Sprout's Tendrils"] = "Tendrils", ["Twisted Blot's Hands"] = "BlotHands", ["Twisted Razzle & Dazzle's Vines"] = "RazzleVines",
         ["Twisted Astro's Hallucinations"] = "AstroHallucinations", ["Ichor Puddles"] = "IchorPuddles", ["Ichor And Ambrosia Flasks"] = "Flasks" }
+    do      -- Twisted Hover Info belongs right after Twisteds (it was built next to the item cards, which split the Items group in two)
+        local from, to
+        for i, sec in ipairs(secs) do
+            if sec.title == "Twisted Hover Info" then from = i elseif sec.title == "Twisteds" then to = i end
+        end
+        if from and to then
+            local sec = table.remove(secs, from)
+            if from < to then to = to - 1 end
+            table.insert(secs, to + 1, sec)
+        end
+    end
     for _, sec in ipairs(secs) do      -- every ESP category gets its own outline color and transparencies
         local key = SEC_CAT[sec.title]
         local c = key and cats[key]
@@ -17936,7 +18210,7 @@ local ESP_GROUPS = {
     ["Machines"] = { g = "Objects" }, ["Twisted Gigi's Stash"] = { g = "Objects", r = "Gigi's Stash" }, ["Star Pillows"] = { g = "Objects" },
     ["Bookshelves"] = { g = "Objects" }, ["Presents"] = { g = "Objects" }, ["Twisted Coal's Satchel"] = { g = "Objects", r = "Coal's Satchel" }, ["Wrapping Tape Supplies"] = { g = "Objects", r = "Wrapping Tape" }, ["Trick or Treat Doors"] = { g = "Objects" }, ["Elevator"] = { g = "Objects" },
     ["Glitter Glue Puddle"] = { g = "Objects", r = "Glitter Glue" },
-    ["Items"] = { g = "Items" }, ["Item Colors"] = { g = "Items" }, ["Item Hover Info"] = { g = "Items", r = "Item Hover" },
+    ["Items"] = { g = "Items" }, ["Item Colors"] = { g = "Items" }, ["Item Hover Info"] = { g = "Items", r = "Item Hover" }, ["Twisted Hover Info"] = { g = "Twisteds", r = "Twisted Hover" },
     ["Twisted Sprout's Tendrils"] = { g = "Hazards", r = "Sprout's Tendrils" },   -- the full name is 25 characters, too wide for the rail in most skins
     ["Twisted Blot's Hands"] = { g = "Hazards", r = "Blot's Hands" },
     ["Twisted Razzle & Dazzle's Vines"] = { g = "Hazards", r = "Razzle's Vines" },   -- the full name is 156px wide in some skins, the rail text area is 148px
