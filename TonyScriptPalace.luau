@@ -323,6 +323,14 @@ local function deepcopy(t)
     for k, v in pairs(t) do o[k] = deepcopy(v) end
     return o
 end
+-- Outline color and transparencies. The outline follows the fill color unless "Custom Outline Color" is on (a category's own setting beats the General one),
+-- and a category uses the General transparencies unless its "Custom Transparency" is on.
+Cfg.OutlineCustom, Cfg.OutlineColor = false, C(255, 255, 255)
+for _, cat in pairs(Cfg.Categories) do
+    cat.OutlineCustom, cat.OutlineColor = false, C(255, 255, 255)
+    cat.TransCustom, cat.FillTransparency, cat.OutlineTransparency = false, Cfg.FillTransparency, Cfg.OutlineTransparency
+end
+ESP.OutlineSet = {}      -- [Highlight] = a fixed Color3 or an animated mode name, for highlights whose outline has its own color
 local DEF = deepcopy(Cfg)   -- factory defaults (used by the "Default" / "Reset ESP Colors" buttons)
 
 do
@@ -861,8 +869,9 @@ do
     local function applyStyle(hl, entry)
         local catCfg = Cfg.Categories[entry.cat]
         local fillOn = Cfg.Fill and not (catCfg and catCfg.Fill == false)
-        hl.FillTransparency = fillOn and ((catCfg and catCfg.FillTransparency) or Cfg.FillTransparency) or 1
-        hl.OutlineTransparency = (catCfg and catCfg.OutlineTransparency) or Cfg.OutlineTransparency
+        local own = catCfg and catCfg.TransCustom
+        hl.FillTransparency = fillOn and (own and catCfg.FillTransparency or Cfg.FillTransparency) or 1
+        hl.OutlineTransparency = own and catCfg.OutlineTransparency or Cfg.OutlineTransparency
         hl.DepthMode = Cfg.AlwaysOnTop and Enum.HighlightDepthMode.AlwaysOnTop or Enum.HighlightDepthMode.Occluded
         if COLOR_MODES[entry.color] then
             rainbowSet[hl] = entry.color
@@ -871,11 +880,15 @@ do
             hl.FillColor = entry.color
             hl.OutlineColor = entry.color
         end
+        local oc
+        if catCfg and catCfg.OutlineCustom then oc = catCfg.OutlineColor elseif Cfg.OutlineCustom then oc = Cfg.OutlineColor end
+        ESP.OutlineSet[hl] = oc
+        if oc and not COLOR_MODES[oc] then hl.OutlineColor = oc end
     end
 
     local function removeHighlight(inst)
         local hl = live[inst]
-        if hl then rainbowSet[hl] = nil; hl:Destroy(); live[inst] = nil end
+        if hl then rainbowSet[hl] = nil; ESP.OutlineSet[hl] = nil; hl:Destroy(); live[inst] = nil end
     end
 
     function ESP.Refresh()
@@ -922,7 +935,8 @@ do
         local k = math.clamp(math.sin(clk * math.pi) * 1.5 + 0.5, 0, 1)   -- mostly one color, then a quick fade to the other (a straight blend of red and green would go muddy)
         animColors.Rainbow = Color3.fromHSV((clk * 0.5) % 1, 1, 1)
         for name, pair in pairs(MODE_PAIRS) do animColors[name] = pair[1]:Lerp(pair[2], k) end
-        for hl, m in pairs(rainbowSet) do local col = animColors[m]; if col then hl.FillColor = col; hl.OutlineColor = col end end
+        for hl, m in pairs(rainbowSet) do local col = animColors[m]; if col then hl.FillColor = col; if ESP.OutlineSet[hl] == nil then hl.OutlineColor = col end end end
+        for hl, m in pairs(ESP.OutlineSet) do local col = COLOR_MODES[m] and animColors[m]; if col then hl.OutlineColor = col end end
         for sw, m in pairs(rainbowSw) do local col = animColors[m]; if col then sw.BackgroundColor3 = col end end
         acc += dt
         if espDirty or acc >= Cfg.UpdateRate then
@@ -7513,6 +7527,7 @@ local GAME_COLORS = {
     { "Vee Green", 100, 255, 97 }, { "Egg Radar Pink", 255, 192, 203 }, { "Festive Lights Yellow", 255, 215, 0 },
     { "Fishing Rod Blue", 61, 151, 220 }, { "Memory Locket Green", 168, 255, 160 }, { "Party Popper Pink", 255, 132, 203 },
     { "Trick or Treat Door Orange", 255, 150, 40 },
+    { "Twisted Coal Satchel Flare Orange", 255, 120, 40 }, { "Twisted Coal Satchel Flare Yellow", 255, 225, 140 },
     { "Default Green", 51, 117, 56 }, { "Default Lime", 0, 255, 0 }, { "Default Teal", 0, 158, 115 },
     { "Default Blue", 0, 114, 178 }, { "Default Light Blue", 37, 212, 247 }, { "Default Cyan", 36, 192, 206 },
     { "Default Red", 241, 48, 83 }, { "Default Magenta", 239, 0, 244 }, { "Default Pink", 239, 122, 187 },
@@ -8009,6 +8024,9 @@ UI.hints = {
     ["Fill Highlights"] = "Colors the whole body instead of just the outline.",
     ["Fill Transparency"] = "How see-through the fill is. 1 is invisible, 0 is a solid blob.",
     ["Outline Transparency"] = "Same idea, but for the outline.",
+    ["Custom Outline Color"] = "Gives the outline its own color instead of using the fill color.",
+    ["Outline Color"] = "The outline color used while Custom Outline Color is on.",
+    ["Custom Transparency"] = "Uses the two transparency sliders below for this ESP instead of the General ones.",
     ["Show Through Walls"] = "On: see everything through walls. Off: only what you could see anyway.",
     ["Max Highlights"] = "Roblox only allows so many highlights at once. This is the cap.",
     ["Refresh Rate (sec)"] = "How often ESP rescans the map. Lower is snappier and a bit heavier.",
@@ -8507,6 +8525,8 @@ local function resetESPColors()
     local c, d = Cfg.Categories, DEF.Categories
     for _, k in ipairs({ "Players", "Twisteds", "Ichorlings", "GlitterGlue", "Tendrils", "BlotHands", "RazzleVines", "IchorPuddles", "GigiStash", "Elevator", "Doors", "Bookshelves", "StarPillows", "AstroHallucinations", "Flasks", "Presents", "CoalSatchel", "WrappingTape" }) do c[k].Color = d[k].Color end
     c.Presents.CarriedColor = d.Presents.CarriedColor
+    Cfg.OutlineColor = DEF.OutlineColor
+    for k, cat in pairs(c) do if type(cat) == "table" and d[k] and d[k].OutlineColor ~= nil then cat.OutlineColor = d[k].OutlineColor end end
     c.Elevator.FakeColor = d.Elevator.FakeColor
     for _, k in ipairs({ "Ichor", "Ambrosia", "Low", "Half" }) do c.Flasks[k] = d.Flasks[k] end
     c.IchorPuddles.FinnColor = d.IchorPuddles.FinnColor
@@ -8538,6 +8558,9 @@ local function buildESPPage()
         { t = "text", text = "Turn this off if you only want outlines. Each category below also has its own Fill switch, because one was apparently not enough."},
         sl("Fill Transparency", Cfg, "FillTransparency", 0, 1, 2),
         sl("Outline Transparency", Cfg, "OutlineTransparency", 0, 1, 2),
+        tg("Custom Outline Color", Cfg, "OutlineCustom"),
+        cl("Outline Color", Cfg, "OutlineColor", DEF),
+        { t = "text", text = "With Custom Outline Color on, every outline gets this color while the fill keeps its own. A category can override it with its own Custom Outline Color. Each category can also have its own fill and outline transparency (Custom Transparency); the sliders above are used by the ones that don't." },
         tg("Show Through Walls", Cfg, "AlwaysOnTop"),
         sl("Max Highlights", Cfg, "MaxHighlights", 4, 255, 0),
         sl("Refresh Rate (sec)", Cfg, "UpdateRate", 0.05, 1, 2),
@@ -8767,6 +8790,24 @@ local function buildESPPage()
                 end
             end
             break
+        end
+    end
+    local SEC_CAT = { Toons = "Players", Ichorlings = "Ichorlings", Twisteds = "Twisteds", Machines = "Generators", Elevator = "Elevator",
+        ["Twisted Gigi's Stash"] = "GigiStash", ["Star Pillows"] = "StarPillows", ["Glitter Glue Puddle"] = "GlitterGlue", Bookshelves = "Bookshelves",
+        Presents = "Presents", ["Twisted Coal's Satchel"] = "CoalSatchel", ["Wrapping Tape Supplies"] = "WrappingTape", ["Trick or Treat Doors"] = "Doors",
+        Items = "Items", ["Twisted Sprout's Tendrils"] = "Tendrils", ["Twisted Blot's Hands"] = "BlotHands", ["Twisted Razzle & Dazzle's Vines"] = "RazzleVines",
+        ["Twisted Astro's Hallucinations"] = "AstroHallucinations", ["Ichor Puddles"] = "IchorPuddles", ["Ichor And Ambrosia Flasks"] = "Flasks" }
+    for _, sec in ipairs(secs) do      -- every ESP category gets its own outline color and transparencies
+        local key = SEC_CAT[sec.title]
+        local c = key and cats[key]
+        if c then
+            local d = DEF.Categories[key]
+            local n = #sec.controls
+            sec.controls[n + 1] = tg("Custom Outline Color", c, "OutlineCustom")
+            sec.controls[n + 2] = cl("Outline Color", c, "OutlineColor", d)
+            sec.controls[n + 3] = tg("Custom Transparency", c, "TransCustom")
+            sec.controls[n + 4] = sl("Fill Transparency", c, "FillTransparency", 0, 1, 2)
+            sec.controls[n + 5] = sl("Outline Transparency", c, "OutlineTransparency", 0, 1, 2)
         end
     end
     return secs
