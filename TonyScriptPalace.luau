@@ -256,7 +256,7 @@ local rainbowSw = setmetatable({}, { __mode = "k" })    -- [swatch Frame] = mode
 local ITEM_GROUPS = {
     { C(255, 128, 0),   { "Stopwatch", "SkillCheckCandy" } },
     { "Halloween",      { "Pumpkin", "DandyCorn" } },                 -- orange and purple
-    { "Christmas",      { "ChristmasCookie", "Ornament" } },          -- red and green
+    { "Christmas",      { "ChristmasCookie", "OrnamentCollectibleItem" } },          -- red and green
     { C(255, 255, 255), { "Tape", "ResearchCapsule" } },
     { C(255, 128, 192), { "Gumball", "Jawbreaker" } },        -- the game calls them "Gumball" internally (shown as "Gumballs")
     { C(192, 255, 0),   { "Chocolate", "ChocolateBox" } },
@@ -292,6 +292,8 @@ local Cfg = {
             QuadFull = C(255, 255, 0),    -- quad machine with all 4 slots taken
         } },
         Doors      = { Enabled = true, Fill = true, Color = C(255, 128, 0), HideUsed = false },
+        Presents   = { Enabled = true, Fill = true, Color = "Christmas", Carried = true, CarriedColor = C(0, 255, 0) },   -- the Christmas26Present models in the room's Christmas26Presents folder; Carried = also the CarriedPresent model on whoever holds one (same green as the Toons ESP)
+        WrappingTape = { Enabled = true, Fill = true, Color = "Christmas" },   -- the Wrapping Tape Supplies (ChristmasToken)
         StarPillows = { Enabled = true, Fill = true, Mode = "All", Color = C(0, 0, 255), OtherDiff = false, OtherColor = C(255, 0, 255),
             ShowTwisted = true, TwistedColor = C(255, 0, 0) },
         Bookshelves = { Enabled = false, Fill = true, Color = C(128, 0, 255), Patterns = { "bookshel", "bookcase" } },
@@ -618,6 +620,26 @@ do
                     end
                 end
             end
+            if cats.Presents.Enabled then
+                local f = room:FindFirstChild("Christmas26Presents")
+                if f then
+                    for _, p in ipairs(f:GetChildren()) do
+                        if p.Name == "Christmas26Present" then add(p, cats.Presents.Color, "Presents") end
+                    end
+                end
+            end
+            if cats.WrappingTape.Enabled then
+                local function takeTokens(folder)
+                    for _, c in ipairs(folder:GetChildren()) do
+                        if c.Name == "ChristmasToken" then add(c, cats.WrappingTape.Color, "WrappingTape") end
+                    end
+                end
+                for _, n in ipairs({ "HolidayPickups", "Items", "FreeArea" }) do
+                    local f = room:FindFirstChild(n)
+                    if f then takeTokens(f) end
+                end
+                takeTokens(room)
+            end
             if cats.Doors.Enabled then
                 local f = room:FindFirstChild("TrickOrTreatDoors")
                 if f then
@@ -686,12 +708,29 @@ do
                 if f then
                     local it = cats.Items
                     for _, i in ipairs(f:GetChildren()) do
-                        if not it.Hidden[i.Name] and i.Name ~= "GigiHoard" then      -- the stash has its own ESP
+                        local key = i.Name
+                        if not it.Hidden[key] and i.Name ~= "GigiHoard" and i.Name ~= "ChristmasToken" then      -- the stash and the Wrapping Tape Supplies have their own ESP
                             local col
-                            if it.PerItem then col = it.Colors[i.Name] or it.Fallback else col = it.Color end
+                            if it.PerItem then col = it.Colors[key] or it.Fallback else col = it.Color end
                             add(i, col, "Items")
                         end
                     end
+                end
+            end
+        end
+
+        if cats.Presents.Enabled and cats.Presents.Carried then      -- a CarriedPresent model sits inside the model of whoever is holding a present
+            local function carried(m) local cp = m and m:FindFirstChild("CarriedPresent"); if cp then add(cp, cats.Presents.CarriedColor, "Presents") end end
+            local f = Workspace:FindFirstChild("InGamePlayers")
+            if f then for _, m in ipairs(f:GetChildren()) do carried(m) end end
+            carried(LP.Character)
+        end
+        if cats.WrappingTape.Enabled then       -- the game also tags the supplies, so ones that sit somewhere unexpected are still found
+            for _, t in ipairs(game:GetService("CollectionService"):GetTagged("Christmas26Token")) do
+                if t:IsDescendantOf(Workspace) then
+                    local m = t
+                    if m.Name ~= "ChristmasToken" then m = m:FindFirstAncestor("ChristmasToken") or m end
+                    add(m, cats.WrappingTape.Color, "WrappingTape")
                 end
             end
         end
@@ -943,6 +982,12 @@ do
                 it.Colors.Gumballs = nil
             end
             if it.Hidden.Gumballs ~= nil then it.Hidden.Gumball = it.Hidden.Gumballs; it.Hidden.Gumballs = nil end
+            if it.Colors.Ornament ~= nil then      -- configs saved before the ornament fix used the key "Ornament" (the game's item is OrnamentCollectibleItem)
+                local d = type(data.Categories) == "table" and type(data.Categories.Items) == "table" and data.Categories.Items.Colors
+                if not (type(d) == "table" and d.OrnamentCollectibleItem ~= nil) then it.Colors.OrnamentCollectibleItem = it.Colors.Ornament end
+                it.Colors.Ornament = nil
+            end
+            if it.Hidden.Ornament ~= nil then it.Hidden.OrnamentCollectibleItem = it.Hidden.Ornament; it.Hidden.Ornament = nil end
             Cfg.MaxHighlights = math.clamp(tonumber(Cfg.MaxHighlights) or 128, 4, 255)
             Cfg.UpdateRate = math.clamp(tonumber(Cfg.UpdateRate) or 0.2, 0.05, 1)
             local fk = Cfg.Categories.Flasks
@@ -1465,7 +1510,7 @@ Features.hoverinfo = (function()
 
     local function itemInfo(m)       -- display name + icon: ItemModules[<model name>].Name / .Icon, with the model name as a fallback
         local mods = RS:FindFirstChild("ItemModules")
-        local d = moduleData(mods and mods:FindFirstChild(m.Name))
+        local d = moduleData(mods and mods:FindFirstChild(m.Name:find("^OrnamentCollect") and "Ornament" or m.Name))   -- the Ornament item is the model OrnamentCollectibleItem
         local nm = d and type(d.Name) == "string" and d.Name ~= "" and d.Name or nil
         if not nm then nm = m.Name:gsub("(%l)(%u)", "%1 %2") end
         local icon = d and type(d.Icon) == "string" and d.Icon ~= "" and d.Icon or nil
@@ -7966,6 +8011,8 @@ UI.hints = {
     ["Show Ability"] = "Their active ability icon, with the cooldown on it while it recharges.",
     ["Hide Completed Machines"] = "Finished machines stop glowing, so you only see the ones left.",
     ["Hide Used Doors"] = "Used Trick or Treat doors lose their highlight.",
+    ["Highlight Carried Presents"] = "Also outlines the present a Toon is carrying, in the color below.",
+    ["Carried Present Color"] = "Color of the present a Toon is carrying. Green by default, like the Toons ESP.",
     ["Force Quit Machine When A Twisted Chases You"] = "Takes you off the machine the moment a Twisted (not Dessa) is chasing you, even mid skill check.",
     ["Auto Ability"] = "Uses your ability for you, as soon as it's ready or only when the conditions you pick are met.",
     ["When Immediately Spotted By A Twisted"] = "True for about a second after a Twisted (not Dessa) starts chasing you.",
@@ -8418,12 +8465,13 @@ end
 --#endregion libs
 --#region page-esp
 -- Pages
-local ITEM_LABELS = { Gumball = "Gumballs", BonBon = "BonBon", ChristmasCookie = "ChristmasCookie", DandyCorn = "DandyCorn", DandyEasterEggs = "DandyEasterEggs", BallOfWax = "BallOfWax" }   -- internal name -> shown name (anything else gets spaces put in: AlarmClock -> Alarm Clock)
+local ITEM_LABELS = { Gumball = "Gumballs", BonBon = "BonBon", ChristmasCookie = "ChristmasCookie", OrnamentCollectibleItem = "Ornament", DandyCorn = "DandyCorn", DandyEasterEggs = "DandyEasterEggs", BallOfWax = "BallOfWax" }   -- internal name -> shown name (anything else gets spaces put in: AlarmClock -> Alarm Clock)
 local function pretty(n) return ITEM_LABELS[n] or (n:gsub("(%l)(%u)", "%1 %2")) end
 
 local function resetESPColors()
     local c, d = Cfg.Categories, DEF.Categories
-    for _, k in ipairs({ "Players", "Twisteds", "Ichorlings", "GlitterGlue", "Tendrils", "BlotHands", "RazzleVines", "IchorPuddles", "GigiStash", "Elevator", "Doors", "Bookshelves", "StarPillows", "AstroHallucinations", "Flasks" }) do c[k].Color = d[k].Color end
+    for _, k in ipairs({ "Players", "Twisteds", "Ichorlings", "GlitterGlue", "Tendrils", "BlotHands", "RazzleVines", "IchorPuddles", "GigiStash", "Elevator", "Doors", "Bookshelves", "StarPillows", "AstroHallucinations", "Flasks", "Presents", "WrappingTape" }) do c[k].Color = d[k].Color end
+    c.Presents.CarriedColor = d.Presents.CarriedColor
     c.Elevator.FakeColor = d.Elevator.FakeColor
     for _, k in ipairs({ "Ichor", "Ambrosia", "Low", "Half" }) do c.Flasks[k] = d.Flasks[k] end
     c.IchorPuddles.FinnColor = d.IchorPuddles.FinnColor
@@ -8549,6 +8597,15 @@ local function buildESPPage()
 
     secs[#secs + 1] = { title = "Bookshelves", controls = { tg("Enabled", cats.Bookshelves, "Enabled"), tg("Fill", cats.Bookshelves, "Fill"), cl("Color", cats.Bookshelves, "Color", DEF.Categories.Bookshelves) } }
 
+    secs[#secs + 1] = { title = "Presents", controls = {
+        tg("Enabled", cats.Presents, "Enabled"), tg("Fill", cats.Presents, "Fill"), cl("Color", cats.Presents, "Color", DEF.Categories.Presents),
+        tg("Highlight Carried Presents", cats.Presents, "Carried"),
+        cl("Carried Present Color", cats.Presents, "CarriedColor", DEF.Categories.Presents),
+        { t = "text", text = "The presents lying around the Christmas map (Christmas26Present). Highlight Carried Presents also outlines the present a Toon is holding (the CarriedPresent model), in its own color: green by default, the same as the Toons ESP." },
+    } }
+    secs[#secs + 1] = { title = "Wrapping Tape Supplies", controls = {
+        tg("Enabled", cats.WrappingTape, "Enabled"), tg("Fill", cats.WrappingTape, "Fill"), cl("Color", cats.WrappingTape, "Color", DEF.Categories.WrappingTape),
+    } }
     secs[#secs + 1] = { title = "Trick or Treat Doors", controls = {
         tg("Enabled", cats.Doors, "Enabled"), tg("Fill", cats.Doors, "Fill"), cl("Color", cats.Doors, "Color", DEF.Categories.Doors), tg("Hide Used Doors", cats.Doors, "HideUsed"),
     } }
@@ -17791,7 +17848,7 @@ local ESP_GROUPS = {
     ["Ichorlings"] = { g = "Players" },
     ["Twisteds"] = { g = "Twisteds" },
     ["Machines"] = { g = "Objects" }, ["Twisted Gigi's Stash"] = { g = "Objects", r = "Gigi's Stash" }, ["Star Pillows"] = { g = "Objects" },
-    ["Bookshelves"] = { g = "Objects" }, ["Trick or Treat Doors"] = { g = "Objects" }, ["Elevator"] = { g = "Objects" },
+    ["Bookshelves"] = { g = "Objects" }, ["Presents"] = { g = "Objects" }, ["Wrapping Tape Supplies"] = { g = "Objects", r = "Wrapping Tape" }, ["Trick or Treat Doors"] = { g = "Objects" }, ["Elevator"] = { g = "Objects" },
     ["Glitter Glue Puddle"] = { g = "Objects", r = "Glitter Glue" },
     ["Items"] = { g = "Items" }, ["Item Colors"] = { g = "Items" }, ["Item Hover Info"] = { g = "Items", r = "Item Hover" },
     ["Twisted Sprout's Tendrils"] = { g = "Hazards", r = "Sprout's Tendrils" },   -- the full name is 25 characters, too wide for the rail in most skins
