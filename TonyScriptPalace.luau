@@ -3385,16 +3385,23 @@ do
                 local function consider(part)
                     if part ~= support and part.Anchored and part.CanCollide and nl.parts[part] == nil and not part:IsA("Terrain") and not ncInRig(part) then
                         -- stair treads and low ledges (a flat top up to 1.6 studs above your feet, a footprint of 16 studs or less, not part of a Walls
-                        -- folder and not one of the game's own NoClip / InvisBlock style colliders) stay solid, so going up stairs never loses the ground
+                        -- folder and not one of the game's own NoClip / InvisBlock style colliders) and big floor slabs (see below) stay solid, so going up stairs never loses the ground
                         -- under you for a frame; wall bases, long strips and props such as trash cans (a NoClip part 2.6 studs tall) do not
                         local topY = ncTopY(part)
                         local tread = false
-                        if topY and topY >= bottom - 1.5 and topY <= bottom + 1.6 and not part:FindFirstAncestor("Walls") and not NC_NAMES[part.Name] then
+                        if topY and not NC_NAMES[part.Name] then
                             local c, s = part.CFrame, part.Size
                             local r, u, l = c.RightVector, c.UpVector, c.LookVector
                             local ex = math.abs(r.X) * s.X + math.abs(u.X) * s.Y + math.abs(l.X) * s.Z
                             local ez = math.abs(r.Z) * s.X + math.abs(u.Z) * s.Y + math.abs(l.Z) * s.Z
-                            tread = math.max(ex, ez) <= 16
+                            if topY >= bottom - 1.5 and topY <= bottom + 1.6 and not part:FindFirstAncestor("Walls") then
+                                tread = math.max(ex, ez) <= 16
+                            end
+                            -- a floor you could end up standing on: a big flat slab (8+ studs both ways) whose top is at most 6 studs above your feet.
+                            -- This is the landing at the top of a staircase: while you are still on the steps its top is above your feet, and switching it
+                            -- off would drop you through it when you got there. It is protected wherever it sits (Walls folders included); walls are thin
+                            -- in one direction, so they never qualify.
+                            if not tread and topY <= bottom + 6 and ex >= 8 and ez >= 8 then tread = true end
                         end
                         if not (tread or ncInStairs(part)) then
                             nl.parts[part] = true
@@ -3417,16 +3424,22 @@ do
                         if pr then pcall(consider, pr.Instance) end
                     end
                 end
-                -- 2) keep them off while you are near them (the game turning collision back on is undone), and give back the ones you have left behind
-                local near = {}
-                local ksz = Vector3.new(half * 2 + 5 + math.abs(lx), (top - bottom) + 4, half * 2 + 5 + math.abs(lz))
-                for _, part in ipairs(Workspace:GetPartBoundsInBox(CFrame.new(cf.Position.X + lx * 0.5, cf.Position.Y, cf.Position.Z + lz * 0.5), ksz, op)) do
-                    near[part] = true
-                end
+                -- 2) keep them off while you are near them (the game turning collision back on is undone), and give back the ones you have left behind.
+                -- "Near" is plain geometry (your centre against the part's own box, grown by a margin), NOT another box query: once a part is switched
+                -- off the query stops returning it, which used to make this step think you had left it and switch it straight back on.
+                local margin = half + 2.5 + math.max(math.abs(lx), math.abs(lz))
+                local halfH = (top - bottom) / 2
                 for part in pairs(nl.parts) do
                     if part.Parent == nil then nl.parts[part] = nil
-                    elseif near[part] then if part.CanCollide then part.CanCollide = false end
-                    else nl.parts[part] = nil; part.CanCollide = true end
+                    else
+                        local lp = part.CFrame:PointToObjectSpace(cf.Position)
+                        local s = part.Size
+                        if math.abs(lp.X) <= s.X / 2 + margin and math.abs(lp.Y) <= s.Y / 2 + margin + halfH and math.abs(lp.Z) <= s.Z / 2 + margin then
+                            if part.CanCollide then part.CanCollide = false end
+                        else
+                            nl.parts[part] = nil; part.CanCollide = true
+                        end
+                    end
                 end
             end)
         end)
@@ -3946,7 +3959,7 @@ local Auto = {
     ChaseQuit = false,      -- Chase Safety: leave the machine the moment a Twisted is chasing you (even mid skill check)
     Ability = { On = false, Custom = false, All = false, Spotted = false, Chasing = false, Heal = false, Hurt = false, NearPlayer = false, NearSpecific = false, NearFriends = false, NearNames = "", UseRange = true, Distance = 20, Status = "Off" },   -- Auto Ability. Custom = only when the chosen conditions are met (All = every one of them, otherwise any one)
     Aura = { Machine = false, Item = false, Present = false, Reach = 4, Status = "Off" },   -- proximity auras: press the nearest machine / item / present prompt for you the moment you are in reach
-    Give = { On = false, Mode = "Nearest Player", Names = "", Message = "Toon:1", Distance = 22, Status = "Off" },   -- Auto Give Presents
+    Give = { On = false, Mode = "Nearest Player", Names = "", Message = "Toon:1", Distance = 22, OpenSlot = false, Status = "Off" },   -- Auto Give Presents
     Inspire = { Auto = false, Instant = false, Speed = 3, Delay = 0 },   -- Brusha's paint minigame. Auto = swipe for you, Instant = skip it. Speed is in screen widths per second, Delay in seconds
     Status = "Idle",
 }
@@ -4357,7 +4370,10 @@ do
     end
     local function hookSwim()
         if sw.M then return end
-        local M = try(require, ReplicatedStorage.Modules.GenArcade.SwimmyBarnaby)
+        local gm = ReplicatedStorage:FindFirstChild("Modules")
+        gm = gm and gm:FindFirstChild("GenArcade")
+        gm = gm and gm:FindFirstChild("SwimmyBarnaby")
+        local M = gm and try(require, gm)
         if type(M) ~= "table" then return end
         sw.M = M; sw.had = rawget(M, "tick"); sw.orig = M.tick
         if type(sw.orig) ~= "function" then sw.M = nil; return end
@@ -4618,8 +4634,26 @@ do
             elseif Give.Mode == "Nearest Friend" then
                 filter = Auto.isFriend
             end
+            if Give.OpenSlot then       -- only to someone whose Inventory (Slot1-3 on their Toon, "None" = empty) has a free slot
+                local base = filter
+                filter = function(p)
+                    if base and not base(p) then return false end
+                    local igp = Workspace:FindFirstChild("InGamePlayers")
+                    local m = igp and igp:FindFirstChild(p.Name)
+                    local inv = m and m:FindFirstChild("Inventory")
+                    if not inv then return true end      -- can't see their slots: don't block the gift
+                    local any = false
+                    for _, s in ipairs(inv:GetChildren()) do
+                        if s:IsA("StringValue") then
+                            any = true
+                            if s.Value == "None" or s.Value == "" then return true end
+                        end
+                    end
+                    return not any
+                end
+            end
             local target = Auto.nearest(filter, Give.Distance)
-            if not target then Give.Status = "Carrying a present, nobody in reach"; return end
+            if not target then Give.Status = Give.OpenSlot and "Carrying a present, nobody in reach with an open slot" or "Carrying a present, nobody in reach"; return end
             local ev = ReplicatedStorage:FindFirstChild("Events")
             ev = ev and ev:FindFirstChild("Christmas26Gift")
             local igp = Workspace:FindFirstChild("InGamePlayers")
@@ -10826,7 +10860,10 @@ local function buildAutomationPage()
         end)() },
         { title = "Give Presents", controls = (function()
             local G = Auto.Give
-            local GL = try(require, ReplicatedStorage.Modules.Christmas26.Christmas26GiftLines)
+            local gm = ReplicatedStorage:FindFirstChild("Modules")
+            gm = gm and gm:FindFirstChild("Christmas26")
+            gm = gm and gm:FindFirstChild("Christmas26GiftLines")
+            local GL = gm and try(require, gm)
             local function label(v)
                 local n = v:match("^Generic:(%d+)$")
                 local line = n and GL and type(GL.GENERIC) == "table" and GL.GENERIC[tonumber(n)]
@@ -10846,6 +10883,8 @@ local function buildAutomationPage()
                 { t = "dropdown", text = "Present Message", get = function() return label(G.Message) end,
                     options = function() local o = {}; for _, v in ipairs(msgs) do o[#o + 1] = label(v) end; return o end,
                     set = function(o) G.Message = (o == "Random") and "Random" or (o:match("^(%a+:%d+)") or "Toon:1") end },
+                { t = "toggle", text = "Only Give If They Have An Open Slot", get = function() return G.OpenSlot end, set = function(v) G.OpenSlot = v end },
+                { t = "text", text = "With this on, a present is only given to someone whose inventory has an empty slot, so it never goes to someone who is full. If their slots can't be read, the gift is not blocked." },
                 { t = "slider", text = "Give Distance", min = 5, max = 24, dec = 0, step = 1, get = function() return G.Distance end, set = function(v) G.Distance = v end },
                 { t = "text", text = "The game's own give range is 20 studs with 4 of slack, so about 24 is the most it will accept; 22 is a safe default. Specific Player and Nearest Friend only give to people who are in the round and alive." },
                 { t = "readout", text = "Give Presents", get = function() return G.Status end },
@@ -18770,7 +18809,7 @@ Features.switches = {
             AutoAbilityNearPlayer = Auto.Ability.NearPlayer, AutoAbilityNearSpecific = Auto.Ability.NearSpecific, AutoAbilityNearFriends = Auto.Ability.NearFriends,
             AutoAbilityNearNames = Auto.Ability.NearNames, AutoAbilityUseRange = Auto.Ability.UseRange, AutoAbilityDistance = Auto.Ability.Distance,
             MachineAura = Auto.Aura.Machine, ItemAura = Auto.Aura.Item, PresentAura = Auto.Aura.Present, AuraReach = Auto.Aura.Reach,
-            AutoGivePresents = Auto.Give.On, GiveMode = Auto.Give.Mode, GiveNames = Auto.Give.Names, GiveMessage = Auto.Give.Message, GiveDistance = Auto.Give.Distance,
+            AutoGivePresents = Auto.Give.On, GiveMode = Auto.Give.Mode, GiveNames = Auto.Give.Names, GiveMessage = Auto.Give.Message, GiveDistance = Auto.Give.Distance, GiveOpenSlot = Auto.Give.OpenSlot,
             AutoInspire = Auto.Inspire.Auto, InstantInspire = Auto.Inspire.Instant, AutoRevive = Auto.Revive.Auto,
             AntiAfk = Features.tele.AntiAfk, AutoTeleportElevator = Features.tele.AutoElevator, AutoTeleportFake = Features.tele.AutoFake,
             TeleportSafety = Features.tele.Safety.On,
@@ -18830,6 +18869,7 @@ Features.switches = {
         if d.GiveMode == "Nearest Player" or d.GiveMode == "Specific Player" or d.GiveMode == "Nearest Friend" then Auto.Give.Mode = d.GiveMode end
         if type(d.GiveNames) == "string" then Auto.Give.Names = d.GiveNames end
         if type(d.GiveMessage) == "string" and (d.GiveMessage == "Random" or d.GiveMessage:match("^%a+:%d+$")) then Auto.Give.Message = d.GiveMessage end
+        if type(d.GiveOpenSlot) == "boolean" then Auto.Give.OpenSlot = d.GiveOpenSlot end
         if type(d.GiveDistance) == "number" then Auto.Give.Distance = math.clamp(d.GiveDistance, 5, 24) end
         if has("AutoInspire") then Auto.Inspire.Auto = d.AutoInspire end
         if has("InstantInspire") then Auto.Inspire.Instant = d.InstantInspire end
