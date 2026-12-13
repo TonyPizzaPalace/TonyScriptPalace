@@ -3345,6 +3345,7 @@ do
     function nc.localStop()
         local nl = nc.nl
         if nl.con then pcall(function() nl.con:Disconnect() end); nl.con = nil end
+        if nl.pre then pcall(function() nl.pre:Disconnect() end); nl.pre = nil end
         for part, was in pairs(nl.parts) do
             if part.Parent then pcall(function() part.CanCollide = was end) end
         end
@@ -3429,6 +3430,17 @@ do
                 end
             end)
         end)
+        -- A second pass right before the physics step: if anything (the game, another script) switched a part back on after the pass above, it is off
+        -- again before it can stop you. nl.fights counts how often that happened.
+        local pre = RunService.PreSimulation
+        if pre then
+            nl.pre = pre:Connect(function()
+                if not alive then return end
+                for part in pairs(nl.parts) do
+                    if part.Parent and part.CanCollide then part.CanCollide = false; nl.fights = (nl.fights or 0) + 1 end
+                end
+            end)
+        end
     end
     local function ncStart()
         if not nc.legacy then nc.localStart(); return end
