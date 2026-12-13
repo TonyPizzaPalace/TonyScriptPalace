@@ -3342,6 +3342,14 @@ do
     ------------------------------------------------------------------
     nc.legacy = false
     nc.nl = { parts = {}, con = nil, STEP = 0.5 }      -- kept inside nc: the main chunk is out of local variable slots
+    function nc.body()       -- the model you are actually moving: your Toon, or your Spectator Ghost once you are out (then Character sits outside the game, parentless)
+        local ch = LP.Character
+        if ch and ch.Parent then return ch end
+        local sg = Workspace:FindFirstChild("SpectatorGhosts")
+        local g = sg and sg:FindFirstChild(LP.Name)
+        if g and g:FindFirstChild("HumanoidRootPart") then return g end
+        return ch
+    end
     function nc.localStop()
         local nl = nc.nl
         if nl.con then pcall(function() nl.con:Disconnect() end); nl.con = nil end
@@ -3363,12 +3371,15 @@ do
         rp.IgnoreWater = true
         nl.con = RunService.Stepped:Connect(function()      -- before the physics step, so a part is off before you can hit it
             if not alive then return end
-            local ch = LP.Character
+            local ch = nc.body()
             local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
             if not hrp then return end
             pcall(function()
                 local cf, size = ch:GetBoundingBox()
                 local bottom, top = cf.Position.Y - size.Y / 2, cf.Position.Y + size.Y / 2
+                -- a Spectator Ghost is just a small root part with the Humanoid's hip height under it, so its box stops well above its real feet
+                local hum0 = ch:FindFirstChildOfClass("Humanoid")
+                if hum0 then bottom = math.min(bottom, hrp.Position.Y - hrp.Size.Y / 2 - hum0.HipHeight) end
                 local vel = hrp.AssemblyLinearVelocity
                 local lx, lz = vel.X * 0.1, vel.Z * 0.1            -- a few frames ahead
                 local half = math.max(size.X, size.Z) / 2
