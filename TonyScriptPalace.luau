@@ -3932,10 +3932,101 @@ local Auto = {
     SwimmyRapid = false,        -- keep collecting coins non-stop, SwimmyRapidRate per second
     SwimmyRapidRate = 4,
     ChaseQuit = false,      -- Chase Safety: leave the machine the moment a Twisted is chasing you (even mid skill check)
-    Ability = { On = false, Custom = false, All = false, Spotted = false, Chasing = false, Heal = false, Hurt = false, Status = "Off" },   -- Auto Ability. Custom = only when the chosen conditions are met (All = every one of them, otherwise any one)
+    Ability = { On = false, Custom = false, All = false, Spotted = false, Chasing = false, Heal = false, Hurt = false, NearPlayer = false, NearSpecific = false, NearFriends = false, NearNames = "", UseRange = true, Distance = 20, Status = "Off" },   -- Auto Ability. Custom = only when the chosen conditions are met (All = every one of them, otherwise any one)
+    Aura = { Machine = false, Item = false, Present = false, Reach = 4, Status = "Off" },   -- proximity auras: press the nearest machine / item / present prompt for you the moment you are in reach
+    Give = { On = false, Mode = "Nearest Player", Names = "", Message = "Toon:1", Distance = 22, Status = "Off" },   -- Auto Give Presents
     Inspire = { Auto = false, Instant = false, Speed = 3, Delay = 0 },   -- Brusha's paint minigame. Auto = swipe for you, Instant = skip it. Speed is in screen widths per second, Delay in seconds
     Status = "Idle",
 }
+do      -- who is near me (Auto Ability's near conditions and Auto Give Presents share this)
+    local friendCache = {}
+    function Auto.isFriend(p)      -- IsFriendsWith yields, so ask once in the background and remember
+        local c = friendCache[p.UserId]
+        if c ~= nil then return c end
+        friendCache[p.UserId] = false
+        task.spawn(function()
+            local ok, r = pcall(LP.IsFriendsWith, LP, p.UserId)
+            friendCache[p.UserId] = ok and r == true
+        end)
+        return false
+    end
+    function Auto.nameSet(text)       -- "name1, name2" -> { ["name1"] = true, ... } (lower case; usernames or display names)
+        local set, any = {}, false
+        for n in tostring(text or ""):gmatch("[^,;]+") do
+            n = n:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+            if n ~= "" then set[n] = true; any = true end
+        end
+        return set, any
+    end
+    function Auto.inRound(p)          -- another player who is in the round and alive, with their root part
+        if p == LP or p:GetAttribute("isDead") == true then return nil end
+        local ch = p.Character
+        local igp = Workspace:FindFirstChild("InGamePlayers")
+        if not (ch and igp and ch.Parent == igp) then return nil end
+        local hum = ch:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health <= 0 then return nil end
+        return ch:FindFirstChild("HumanoidRootPart")
+    end
+    function Auto.nearest(filter, maxDist)       -- the closest player passing the filter within maxDist studs of me: player, distance
+        local mine = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+        if not mine then return nil end
+        local best, bestD
+        for _, p in ipairs(Players:GetPlayers()) do
+            local r = Auto.inRound(p)
+            if r and (not filter or filter(p)) then
+                local d = (r.Position - mine.Position).Magnitude
+                if d <= maxDist and (not bestD or d < bestD) then best, bestD = p, d end
+            end
+        end
+        return best, bestD
+    end
+    local rangeCache = {}
+    function Auto.abilityRange()      -- how far my Toon's ability reaches: the live ProximityRange the game puts on the character, else AbilityRange / HealRange / PlayerRadius from its TowerData module, else the Near Distance slider
+        local A = Auto.Ability
+        if A.UseRange then
+            local ch = LP.Character
+            local live = ch and tonumber(ch:GetAttribute("ProximityRange"))
+            if live and live > 0 then return live, "ProximityRange" end
+            local mn = ch and ch:GetAttribute("ModuleName")
+            if type(mn) ~= "string" or mn == "" then
+                local cv = ch and ch:FindFirstChild("Config") and ch.Config:FindFirstChild("ModuleName")
+                mn = cv and cv:IsA("ValueBase") and cv.Value or nil
+            end
+            if type(mn) == "string" and mn ~= "" then
+                local d = rangeCache[mn]
+                if d == nil then
+                    local sd = ReplicatedStorage:FindFirstChild("SharedData")
+                    local td = sd and sd:FindFirstChild("TowerData")
+                    local mod = td and td:FindFirstChild(mn)
+                    local ok, data = pcall(require, mod)
+                    d = (ok and type(data) == "table") and data or false
+                    rangeCache[mn] = d
+                end
+                if d then
+                    for _, k in ipairs({ "AbilityRange", "HealRange", "PlayerRadius" }) do
+                        local v = d[k]
+                        if type(v) == "number" and v > 0 then return v, k end
+                    end
+                end
+            end
+        end
+        return A.Distance, "Near Distance"
+    end
+    function Auto.nearCondition()     -- the three near conditions: returns picks, hits
+        local A = Auto.Ability
+        local picks, hits = 0, 0
+        if not (A.NearPlayer or A.NearSpecific or A.NearFriends) then return 0, 0 end
+        local range = Auto.abilityRange()
+        if A.NearPlayer then picks += 1; if Auto.nearest(nil, range) then hits += 1 end end
+        if A.NearSpecific then
+            picks += 1
+            local set, any = Auto.nameSet(A.NearNames)
+            if any and Auto.nearest(function(p) return set[p.Name:lower()] or set[p.DisplayName:lower()] end, range) then hits += 1 end
+        end
+        if A.NearFriends then picks += 1; if Auto.nearest(Auto.isFriend, range) then hits += 1 end end
+        return picks, hits
+    end
+end
 do
     local function pgui() return LP:FindFirstChild("PlayerGui") end
     local IS
@@ -4372,6 +4463,8 @@ do
             if A.Chasing then picks += 1; if w.n > 0 then hits += 1 end end
             if A.Heal then picks += 1; if healWatch() then hits += 1 end end
             if A.Hurt then picks += 1; if hurtNow() then hits += 1 end end
+            local np, nh = Auto.nearCondition()
+            picks += np; hits += nh
             if picks == 0 then A.Status = "Ready, but no conditions are picked"; return end
             if not ((A.All and hits == picks) or (not A.All and hits > 0)) then A.Status = "Ready, waiting for the conditions"; return end
         end
@@ -4388,6 +4481,166 @@ do
             else A.Status = "Used your ability" end
         end)
     end
+
+    -- ---------------------------------------------------------- AURAS and AUTO GIVE PRESENTS
+    -- Every machine, item and present is picked up through a ProximityPrompt (hold time 0). An aura looks about once a frame for the closest one in reach and fires its
+    -- prompt, the same as pressing the key would. "In reach" is the prompt's own MaxActivationDistance, so the server never sees a press from too far away.
+    --   Machine Aura  Workspace.CurrentRoom.<room>.Generators.<machine> prompt, when you are not on a machine (Character.Decoding) and nothing is chasing you
+    --   Item Aura     Items.<item>.Prompt.ProximityPrompt, when your Inventory (Slot1-3, "None" = empty) has a free slot (tapes do not need one)
+    --   Present Aura  the prompts tagged Christmas26PickUpPrompt, when you are not carrying a present (attribute Christmas26Present / a CarriedPresent on your Toon)
+    -- Auto Give Presents sends what the game's own give button sends:  ReplicatedStorage.Events.Christmas26Gift:FireServer("Give", <their Toon in InGamePlayers>, "Toon:1")
+    -- ("Toon:1" is the line for your Toon, "Generic:1" to "Generic:11" are the general ones). The game gives a present within GIVE_RANGE (20 studs).
+    ;(function()
+        local CS = game:GetService("CollectionService")
+        local Aura, Give = Auto.Aura, Auto.Give
+        local cd = { machine = 0, item = 0, present = 0, give = 0 }
+        -- things that never use an inventory slot, so Item Aura takes them even when it is full: tapes, Research Capsules (both kinds) and Ornaments
+        local NO_SLOT = { Tape = true, ResearchCapsule = true, Capsule = true, OrnamentCollectibleItem = true }
+        local acc = 0
+        local function truthy(v) return v ~= nil and v ~= false and v ~= 0 and v ~= "" end
+        local function iAmAlive()
+            if LP:GetAttribute("isDead") == true then return false end
+            local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+            return hum ~= nil and hum.Health > 0
+        end
+        local function carrying()
+            local ch = LP.Character
+            return truthy(LP:GetAttribute("Christmas26Present")) or (ch ~= nil and (truthy(ch:GetAttribute("Christmas26Present")) or ch:FindFirstChild("CarriedPresent") ~= nil))
+        end
+        local function promptPos(pr)
+            local par = pr.Parent
+            if par:IsA("Attachment") then return par.WorldPosition end
+            if par:IsA("BasePart") then return par.Position end
+            if par:IsA("Model") then return par:GetPivot().Position end
+        end
+        local function reach(pr, root)       -- distance to the prompt if it is enabled and in reach, else nil
+            if not pr.Enabled then return nil end
+            local pos = promptPos(pr)
+            if not pos then return nil end
+            local d = (pos - root.Position).Magnitude
+            if d <= pr.MaxActivationDistance + Aura.Reach - 0.4 then return d end
+        end
+        local function press(pr) return pcall(fireproximityprompt, pr) end
+        local function freeSlot()
+            local inv = LP.Character and LP.Character:FindFirstChild("Inventory")
+            if not inv then return true end
+            local any = false
+            for _, s in ipairs(inv:GetChildren()) do
+                if s:IsA("StringValue") then
+                    any = true
+                    if s.Value == "None" or s.Value == "" then return true end
+                end
+            end
+            return not any
+        end
+        local function rooms()
+            local cr = Workspace:FindFirstChild("CurrentRoom")
+            return cr and cr:GetChildren() or {}
+        end
+
+        local function machineAura(now, root)
+            local dec = LP.Character:FindFirstChild("Decoding")
+            if dec and dec:IsA("ObjectValue") and dec.Value ~= nil then Aura.Status = "Machine Aura: you're on a machine"; return end
+            if chaseWatch().n > 0 then Aura.Status = "Machine Aura: waiting, a Twisted is chasing you"; return end
+            if now - cd.machine < 0.8 then return end
+            local best, bestD
+            for _, room in ipairs(rooms()) do
+                local f = room:FindFirstChild("Generators")
+                for _, g in ipairs(f and f:GetChildren() or {}) do
+                    local st = g:FindFirstChild("Stats")
+                    local done, connie = st and st:FindFirstChild("Completed"), st and st:FindFirstChild("Connie")
+                    if not (done and done.Value == true) and not (connie and connie.Value == true) then
+                        local pr = g:FindFirstChildWhichIsA("ProximityPrompt", true)
+                        local d = pr and reach(pr, root)
+                        if d and (not bestD or d < bestD) then best, bestD = pr, d end
+                    end
+                end
+            end
+            if best then
+                cd.machine = now
+                Aura.Status = press(best) and "Machine Aura: got on a machine" or "Machine Aura: the press failed"
+            end
+        end
+        local function itemAura(now, root)
+            if now - cd.item < 0.15 then return end
+            local open = freeSlot()
+            local best, bestD
+            for _, room in ipairs(rooms()) do
+                local f = room:FindFirstChild("Items")
+                for _, it in ipairs(f and f:GetChildren() or {}) do
+                    if it.Name ~= "GigiHoard" and (open or NO_SLOT[it.Name]) then
+                        local pr = it:FindFirstChildWhichIsA("ProximityPrompt", true)
+                        local d = pr and reach(pr, root)
+                        if d and (not bestD or d < bestD) then best, bestD = pr, d end
+                    end
+                end
+            end
+            if best then
+                cd.item = now
+                Aura.Status = press(best) and ("Item Aura: picked up " .. best.Parent.Parent.Name) or "Item Aura: the press failed"
+            end
+        end
+        local function presentAura(now, root)
+            if carrying() then return end
+            if now - cd.present < 0.4 then return end
+            local best, bestD
+            for _, pr in ipairs(CS:GetTagged("Christmas26PickUpPrompt")) do
+                if pr:IsA("ProximityPrompt") and pr:IsDescendantOf(Workspace) then
+                    local d = reach(pr, root)
+                    if d and (not bestD or d < bestD) then best, bestD = pr, d end
+                end
+            end
+            if best then
+                cd.present = now
+                Aura.Status = press(best) and "Present Aura: picked up a present" or "Present Aura: the press failed"
+            end
+        end
+        local function giveStep(now, root)
+            if not carrying() then Give.Status = "Waiting, you aren't carrying a present"; return end
+            if now - cd.give < 0.6 then return end
+            local filter
+            if Give.Mode == "Specific Player" then
+                local set, any = Auto.nameSet(Give.Names)
+                if not any then Give.Status = "Type who to give to first"; return end
+                filter = function(p) return set[p.Name:lower()] or set[p.DisplayName:lower()] end
+            elseif Give.Mode == "Nearest Friend" then
+                filter = Auto.isFriend
+            end
+            local target = Auto.nearest(filter, Give.Distance)
+            if not target then Give.Status = "Carrying a present, nobody in reach"; return end
+            local ev = ReplicatedStorage:FindFirstChild("Events")
+            ev = ev and ev:FindFirstChild("Christmas26Gift")
+            local igp = Workspace:FindFirstChild("InGamePlayers")
+            local model = igp and igp:FindFirstChild(target.Name)
+            if not (ev and model) then Give.Status = "Couldn't find the gift remote or their Toon"; return end
+            local msg = Give.Message
+            if msg == "Random" then local i = math.random(0, 11); msg = i == 0 and "Toon:1" or ("Generic:" .. i) end
+            cd.give = now
+            Give.Status = pcall(ev.FireServer, ev, "Give", model, msg) and ("Gave a present to " .. target.DisplayName .. " (" .. msg .. ")") or "The gift failed to send"
+        end
+
+        function Auto.tick(dt)
+            acc += dt
+            if acc < 0.03 then return end      -- about once a frame
+            acc = 0
+            if not (Aura.Machine or Aura.Item or Aura.Present or Give.On) then return end
+            if not (LP.Character and LP.Character.Parent == Workspace:FindFirstChild("InGamePlayers")) then
+                if Aura.Machine or Aura.Item or Aura.Present then Aura.Status = "Waiting for a round" end
+                if Give.On then Give.Status = "Waiting for a round" end
+                return
+            end
+            local root = LP.Character:FindFirstChild("HumanoidRootPart")
+            if not (root and iAmAlive()) then return end
+            local now = os.clock()
+            if (Aura.Machine or Aura.Item or Aura.Present) and not fireproximityprompt then Aura.Status = "Your executor has no fireproximityprompt" end
+            if fireproximityprompt then
+                if Aura.Machine then pcall(machineAura, now, root) end
+                if Aura.Item then pcall(itemAura, now, root) end
+                if Aura.Present then pcall(presentAura, now, root) end
+            end
+            if Give.On then pcall(giveStep, now, root) end
+        end
+    end)()
 
     -- ---------------------------------------------------------- INSPIRE (Brusha)
     -- Brusha's ability opens a paint minigame on the machine. The server sends "BrushaMinigameStart", the client runs BrushaAbility's Minigame1 (sweep
@@ -4505,6 +4758,7 @@ do
         dt = math.min(dt, 0.1)
         if Auto.ChaseQuit then pcall(chaseQuit) end
         if Auto.Ability.On then pcall(autoAbility) end
+        if Auto.tick then pcall(Auto.tick, dt) end
         tmr = tmr + dt
         if tmr > 0.3 then tmr = 0; pcall(maintainWrap); pcall(maintainInspire) end
         if Auto.Default then pcall(stepDefault) else dflt.last = nil end
@@ -10518,6 +10772,14 @@ local function buildAutomationPage()
                 ctl[#ctl + 1] = { t = "toggle", text = "While A Twisted Is Chasing Me", get = function() return A.Chasing end, set = function(v) A.Chasing = v end }
                 ctl[#ctl + 1] = { t = "toggle", text = "When Auto Heal Would Heal", get = function() return A.Heal end, set = function(v) A.Heal = v end }
                 ctl[#ctl + 1] = { t = "toggle", text = "While I'm Hurt", get = function() return A.Hurt end, set = function(v) A.Hurt = v end }
+                ctl[#ctl + 1] = { t = "toggle", text = "When Near A Player", get = function() return A.NearPlayer end, set = function(v) A.NearPlayer = v end }
+                ctl[#ctl + 1] = { t = "toggle", text = "When Near A Specific Player", get = function() return A.NearSpecific end, set = function(v) A.NearSpecific = v end }
+                ctl[#ctl + 1] = { t = "input", text = "Specific Players (Comma Separated)", placeholder = "username1, username2", get = function() return A.NearNames end, set = function(txt) A.NearNames = tostring(txt or "") end }
+                ctl[#ctl + 1] = { t = "toggle", text = "When Near A Friend", get = function() return A.NearFriends end, set = function(v) A.NearFriends = v end }
+                ctl[#ctl + 1] = { t = "toggle", text = "Use My Toon's Ability Range", get = function() return A.UseRange end, set = function(v) A.UseRange = v; refreshPage() end }
+                ctl[#ctl + 1] = { t = "slider", text = "Near Distance", min = 5, max = 120, dec = 0, step = 1, get = function() return A.Distance end, set = function(v) A.Distance = v end }
+                ctl[#ctl + 1] = { t = "readout", text = "Near Range In Use", get = function() local r, src = Auto.abilityRange(); return string.format("%.0f studs (%s)", r, src) end }
+                ctl[#ctl + 1] = { t = "text", text = "The near conditions count other players who are in the round and alive. With Use My Toon's Ability Range on, the distance is your Toon's live ProximityRange, or else its AbilityRange / HealRange / PlayerRadius from the game's Toon data; the Near Distance slider is used when the switch is off or your Toon has none." }
                 ctl[#ctl + 1] = { t = "text", text = "For a Toon whose ability heals you. When Auto Heal Would Heal is true at the moment Auto Heal would use an item: a Twisted too close or you're inside its kill radius, or Squirm's grab nearly out of time. It follows the Auto Heal settings (distance, only while chased, wait, Spared, Heal When) and works even if Auto Heal itself is off. While I'm Hurt is true whenever you're missing health. Pick both and set the conditions to All to heal only when you're hurt and in danger." }
                 ctl[#ctl + 1] = { t = "text", text = "Immediately spotted: the moment a Twisted starts chasing you (only stays true for about a second). While chasing: for as long as a Twisted is still chasing you and hasn't lost interest. If you pick nothing, it waits forever and never fires." }
             end
@@ -10533,6 +10795,49 @@ local function buildAutomationPage()
             ctl[#ctl + 1] = { t = "slider", text = "Instant Inspire Delay (Seconds)", min = 0, max = 2, dec = 2, step = 0.05,
                 get = function() return I.Delay end, set = function(v) I.Delay = v end }
             return ctl
+        end)() },
+        { title = "Auras", controls = (function()
+            local U = Auto.Aura
+            return {
+                head("Auras"),
+                { t = "text", text = "An aura presses the pickup button for you the moment you are in reach, so you never have to line it up. Each one goes for the closest target and only fires inside the prompt's own distance." },
+                { t = "toggle", text = "Machine Aura", get = function() return U.Machine end, set = function(v) U.Machine = v; U.Status = v and "On" or "Off" end },
+                { t = "text", text = "Gets you on the closest free machine as soon as you can: only when you aren't already on a machine and no Twisted is chasing you. Machines Twisted Connie has taken over and finished machines are skipped." },
+                { t = "toggle", text = "Item Aura", get = function() return U.Item end, set = function(v) U.Item = v; U.Status = v and "On" or "Off" end },
+                { t = "text", text = "Picks up nearby items as soon as you can, while your inventory has a free slot. Tapes, Research Capsules and Ornaments don't use a slot, so they are taken even when it is full." },
+                { t = "toggle", text = "Present Aura", get = function() return U.Present end, set = function(v) U.Present = v; U.Status = v and "On" or "Off" end },
+                { t = "text", text = "Picks up the closest present as soon as you can, whenever you aren't already carrying one." },
+                { t = "slider", text = "Extra Reach", min = 0, max = 60, dec = 0, step = 1, get = function() return U.Reach end, set = function(v) U.Reach = v end },
+                { t = "text", text = "Extra Reach adds studs on top of each prompt's own distance. Tested in a live round: the server took a press on a 10-stud item prompt from 17.95 studs away, and ignored presses from 19 and farther. So it is lenient by roughly 8 studs, not unlimited. 4 is a safe default for every prompt type (it stays inside the limit whether the slack is a fixed amount or a multiple of the prompt's distance). Raise it a little at a time; if presses start doing nothing, you've gone past it." },
+                { t = "readout", text = "Auras", get = function() return U.Status end },
+            }
+        end)() },
+        { title = "Give Presents", controls = (function()
+            local G = Auto.Give
+            local GL = try(require, ReplicatedStorage.Modules.Christmas26.Christmas26GiftLines)
+            local function label(v)
+                local n = v:match("^Generic:(%d+)$")
+                local line = n and GL and type(GL.GENERIC) == "table" and GL.GENERIC[tonumber(n)]
+                return line and (v .. " (" .. tostring(line) .. ")") or v
+            end
+            local msgs = { "Toon:1" }
+            for i = 1, 11 do msgs[#msgs + 1] = "Generic:" .. i end
+            msgs[#msgs + 1] = "Random"
+            return {
+                head("Auto Give Presents"),
+                { t = "text", text = "While you are carrying a present, gives it to someone in reach with the message you pick, the same as the game's own give button. Toon:1 is the line your Toon says; Generic:1 to Generic:11 are the general ones; Random picks any of them each time." },
+                { t = "toggle", text = "Auto Give Presents", get = function() return G.On end, set = function(v) G.On = v; G.Status = v and "On" or "Off" end },
+                { t = "dropdown", text = "Give To", get = function() return G.Mode end,
+                    options = function() return { "Nearest Player", "Specific Player", "Nearest Friend" } end,
+                    set = function(o) G.Mode = o; refreshPage() end },
+                { t = "input", text = "Specific Players (Comma Separated)", placeholder = "username1, username2", get = function() return G.Names end, set = function(txt) G.Names = tostring(txt or "") end },
+                { t = "dropdown", text = "Present Message", get = function() return label(G.Message) end,
+                    options = function() local o = {}; for _, v in ipairs(msgs) do o[#o + 1] = label(v) end; return o end,
+                    set = function(o) G.Message = (o == "Random") and "Random" or (o:match("^(%a+:%d+)") or "Toon:1") end },
+                { t = "slider", text = "Give Distance", min = 5, max = 24, dec = 0, step = 1, get = function() return G.Distance end, set = function(v) G.Distance = v end },
+                { t = "text", text = "The game's own give range is 20 studs with 4 of slack, so about 24 is the most it will accept; 22 is a safe default. Specific Player and Nearest Friend only give to people who are in the round and alive." },
+                { t = "readout", text = "Give Presents", get = function() return G.Status end },
+            }
         end)() },
         { title = "Auto Revive", controls = (function()
             local R = Auto.Revive
@@ -17346,6 +17651,7 @@ Binds.renames = {
     { "^automation|Instant Calibration Success|", "automation|Machines|" },
     { "^automation|Chase Safety|", "automation|Machines|" },
     { "^automation|Auto Ability|", "automation|Ability|" },
+    { "^automation|Auto Give Presents|", "automation|Give Presents|" },
 }
 function Binds.fixId(id)
     for _, r in ipairs(Binds.renames) do
@@ -18449,6 +18755,10 @@ Features.switches = {
             ToonChatColors = Fun.Names.ChatColor, ToonChatNames = Fun.Names.ChatName, DuplicatesBySkin = Fun.Names.DupSkin, DuplicatesByNumber = Fun.Names.DupNum,
             AutoAbility = Auto.Ability.On, AutoAbilityCustom = Auto.Ability.Custom, AutoAbilityAll = Auto.Ability.All,
             AutoAbilitySpotted = Auto.Ability.Spotted, AutoAbilityChasing = Auto.Ability.Chasing, AutoAbilityHeal = Auto.Ability.Heal, AutoAbilityHurt = Auto.Ability.Hurt,
+            AutoAbilityNearPlayer = Auto.Ability.NearPlayer, AutoAbilityNearSpecific = Auto.Ability.NearSpecific, AutoAbilityNearFriends = Auto.Ability.NearFriends,
+            AutoAbilityNearNames = Auto.Ability.NearNames, AutoAbilityUseRange = Auto.Ability.UseRange, AutoAbilityDistance = Auto.Ability.Distance,
+            MachineAura = Auto.Aura.Machine, ItemAura = Auto.Aura.Item, PresentAura = Auto.Aura.Present, AuraReach = Auto.Aura.Reach,
+            AutoGivePresents = Auto.Give.On, GiveMode = Auto.Give.Mode, GiveNames = Auto.Give.Names, GiveMessage = Auto.Give.Message, GiveDistance = Auto.Give.Distance,
             AutoInspire = Auto.Inspire.Auto, InstantInspire = Auto.Inspire.Instant, AutoRevive = Auto.Revive.Auto,
             AntiAfk = Features.tele.AntiAfk, AutoTeleportElevator = Features.tele.AutoElevator, AutoTeleportFake = Features.tele.AutoFake,
             TeleportSafety = Features.tele.Safety.On,
@@ -18495,6 +18805,20 @@ Features.switches = {
         for k, key in pairs({ AutoAbility = "On", AutoAbilityCustom = "Custom", AutoAbilityAll = "All", AutoAbilitySpotted = "Spotted", AutoAbilityChasing = "Chasing", AutoAbilityHeal = "Heal", AutoAbilityHurt = "Hurt" }) do
             if has(k) then Auto.Ability[key] = d[k] end
         end
+        for k, key in pairs({ AutoAbilityNearPlayer = "NearPlayer", AutoAbilityNearSpecific = "NearSpecific", AutoAbilityNearFriends = "NearFriends", AutoAbilityUseRange = "UseRange" }) do
+            if type(d[k]) == "boolean" then Auto.Ability[key] = d[k] end
+        end
+        if type(d.AutoAbilityNearNames) == "string" then Auto.Ability.NearNames = d.AutoAbilityNearNames end
+        if type(d.AutoAbilityDistance) == "number" then Auto.Ability.Distance = math.clamp(d.AutoAbilityDistance, 5, 120) end
+        for k, key in pairs({ MachineAura = "Machine", ItemAura = "Item", PresentAura = "Present" }) do
+            if type(d[k]) == "boolean" then Auto.Aura[key] = d[k] end
+        end
+        if type(d.AuraReach) == "number" then Auto.Aura.Reach = math.clamp(d.AuraReach, 0, 60) end
+        if type(d.AutoGivePresents) == "boolean" then Auto.Give.On = d.AutoGivePresents end
+        if d.GiveMode == "Nearest Player" or d.GiveMode == "Specific Player" or d.GiveMode == "Nearest Friend" then Auto.Give.Mode = d.GiveMode end
+        if type(d.GiveNames) == "string" then Auto.Give.Names = d.GiveNames end
+        if type(d.GiveMessage) == "string" and (d.GiveMessage == "Random" or d.GiveMessage:match("^%a+:%d+$")) then Auto.Give.Message = d.GiveMessage end
+        if type(d.GiveDistance) == "number" then Auto.Give.Distance = math.clamp(d.GiveDistance, 5, 24) end
         if has("AutoInspire") then Auto.Inspire.Auto = d.AutoInspire end
         if has("InstantInspire") then Auto.Inspire.Instant = d.InstantInspire end
         if has("AntiAfk") then Features.tele.setAntiAfk(d.AntiAfk) end
