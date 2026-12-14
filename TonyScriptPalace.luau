@@ -3973,7 +3973,7 @@ local Auto = {
     ChaseQuitExtra = 12,            -- extra studs beyond kill radius when mode is "Twisted's Kill Radius"
     ChaseQuitOnlyChased = true,     -- only trigger while a Twisted is actively chasing you
     ChaseQuitLethals = false,       -- include lethal Twisteds in the check
-    WalkToElevator = false,           -- Auto Walk to Elevator: continuously walk to the elevator part
+    PointCameraToElevator = false,   -- Auto Point Camera to Elevator: keep camera pointed at elevator while you walk
     Ability = { On = false, Custom = false, All = false, Spotted = false, Chasing = false, Heal = false, Hurt = false, NearPlayer = false, NearSpecific = false, NearFriends = false, NearNames = "", UseRange = true, Distance = 20, Status = "Off" },   -- Auto Ability. Custom = only when the chosen conditions are met (All = every one of them, otherwise any one)
     Aura = { Machine = false, Item = false, Present = false, Reach = 4, Status = "Off" },   -- proximity auras: press the nearest machine / item / present prompt for you the moment you are in reach
     Give = { On = false, Mode = "Nearest Player", Names = "", Message = "Toon:1", Distance = 22, OpenSlot = false, Status = "Off" },   -- Auto Give Presents
@@ -4933,144 +4933,37 @@ do
         end
     end
 
-    -- ---------------------------------------------------------- AUTO WALK TO ELEVATOR
-    -- Continuously walks to the Elevator part inside the Elevator model inside the Elevators folder
-    local walkToElevator = { last = 0, animTrack = nil, animSrc = nil, reapply = 0, reapply2 = 0 }
-    local function pickWalkAnim(ch)
-        -- Find the Walk or Run animation in the character's Animations folder
-        -- Priority: Walk > Run (and Transform_Walk > Transform_Run)
-        local anims = ch:FindFirstChild("Animations")
-        if not anims then return nil end
-        local variant = ch:GetAttribute("Transformed") and "transform" or "base"
-        local sets = { base = {}, transform = {} }
-        for _, a in ipairs(anims:GetChildren()) do
-            if a:IsA("Animation") and a.AnimationId ~= "" and a.AnimationId ~= "rbxassetid://0" then
-                local n = (a.Name:match("^(%a+)_%d+$") or a.Name):lower()
-                local v = "base"
-                if #n > 9 and n:sub(1, 9) == "transform" then v = "transform"; n = n:sub(10) end
-                if n == "walk" or n == "run" then local l = sets[v]; l[#l + 1] = a end
-            end
-        end
-        -- Prefer Walk over Run
-        for _, name in ipairs({ "walk", "run" }) do
-            for v = 1, 2 do
-                local set = (v == 1) and sets[variant] or sets.base
-                for _, a in ipairs(set) do
-                    local n = (a.Name:match("^(%a+)_%d+$") or a.Name):lower()
-                    if n == name then return a end
-                end
-            end
-        end
-        return nil
-    end
-    local function stepWalkToElevator()
-        -- Handle disabled state first - stop animation and return
-        if not Auto.WalkToElevator then
-            if walkToElevator.animTrack then
-                pcall(function() walkToElevator.animTrack:Stop(0.2) end)
-                walkToElevator.animTrack = nil
-                walkToElevator.animSrc = nil
-                walkToElevator.reapply = 0
-                walkToElevator.reapply2 = 0
-            end
-            return
-        end
+    -- ---------------------------------------------------------- AUTO POINT CAMERA TO ELEVATOR
+    -- Continuously points camera at the Elevator part (Workspace.Elevators.Elevator.Elevator)
+    -- User holds W/Up to walk; camera keeps pointing at elevator for natural movement
+    local pointCamToElevator = { last = 0 }
+
+    local function stepPointCamToElevator()
+        if not Auto.PointCameraToElevator then return end
+
         local ch = LP.Character
         local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
         local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-        if not (hrp and hum and hum.Health > 0) then
-            -- Character not valid, stop animation
-            if walkToElevator.animTrack then
-                pcall(function() walkToElevator.animTrack:Stop(0.2) end)
-                walkToElevator.animTrack = nil
-                walkToElevator.animSrc = nil
-                walkToElevator.reapply = 0
-                walkToElevator.reapply2 = 0
-            end
-            return
-        end
+        if not (hrp and hum and hum.Health > 0) then return end
 
         -- Find the Elevator part: Workspace.Elevators.Elevator.Elevator
         local elevators = Workspace:FindFirstChild("Elevators")
         local elevatorModel = elevators and elevators:FindFirstChild("Elevator")
         local elevatorPart = elevatorModel and elevatorModel:FindFirstChild("Elevator")
-        if not (elevatorPart and elevatorPart:IsA("BasePart")) then
-            if walkToElevator.animTrack then
-                pcall(function() walkToElevator.animTrack:Stop(0.2) end)
-                walkToElevator.animTrack = nil
-                walkToElevator.animSrc = nil
-                walkToElevator.reapply = 0
-                walkToElevator.reapply2 = 0
-            end
-            return end
+        if not (elevatorPart and elevatorPart:IsA("BasePart")) then return end
 
-        -- Check if already at the elevator (within 5 studs)
-        local dist = (hrp.Position - elevatorPart.Position).Magnitude
-        if dist < 5 then
-            if walkToElevator.animTrack then
-                pcall(function() walkToElevator.animTrack:Stop(0.2) end)
-                walkToElevator.animTrack = nil
-                walkToElevator.animSrc = nil
-                walkToElevator.reapply = 0
-                walkToElevator.reapply2 = 0
-            end
-            return end
-
-        -- Ensure humanoid is in a walkable state
-        if hum.Sit then hum.Sit = false end
-        if hum.PlatformStand then hum.PlatformStand = false end
-        if hum.WalkSpeed <= 0 then hum.WalkSpeed = 16 end
-
-        -- Walk to the elevator
+        -- Throttle updates
         local now = os.clock()
-        if now - walkToElevator.last < 0.1 then return end
-        walkToElevator.last = now
+        if now - pointCamToElevator.last < 0.03 then return end
+        pointCamToElevator.last = now
 
-        hum:MoveTo(elevatorPart.Position)
-
-        -- Check if actually moving (velocity check like the game's runAnim)
-        -- This stops animation when stuck against walls
-        local v = hrp.AssemblyLinearVelocity
-        local horizontalSpeed = v and Vector3.new(v.X, 0, v.Z).Magnitude or 0
-        local isMoving = horizontalSpeed > 0.5
-
-        -- Manually play the Walk/Run animation from the character's Animations folder
-        -- With periodic reapply to ensure replication to other players (like game's runAnim)
-        local animator = hum:FindFirstChildOfClass("Animator")
-        if animator then
-            local src = pickWalkAnim(ch)
-            if src and src ~= walkToElevator.animSrc then
-                -- Animation changed (e.g. transformed), reload
-                if walkToElevator.animTrack then
-                    pcall(function() walkToElevator.animTrack:Stop(0.2) end)
-                end
-                local ok, tr = pcall(animator.LoadAnimation, animator, src)
-                if ok and tr then
-                    walkToElevator.animTrack = tr
-                    walkToElevator.animSrc = src
-                    walkToElevator.reapply = now + 0.3
-                    walkToElevator.reapply2 = now + 1.0
-                    tr.Priority = Enum.AnimationPriority.Action4
-                    tr.Looped = true
-                    if isMoving then tr:Play(0.2) end
-                end
-            elseif walkToElevator.animTrack then
-                -- Start/stop based on whether actually moving
-                if isMoving and not walkToElevator.animTrack.IsPlaying then
-                    walkToElevator.animTrack:Play(0.2)
-                    walkToElevator.reapply = now + 0.3
-                    walkToElevator.reapply2 = now + 1.0
-                elseif not isMoving and walkToElevator.animTrack.IsPlaying then
-                    walkToElevator.animTrack:Stop(0.2)
-                elseif isMoving then
-                    -- Periodic reapply to ensure animation replicates to other players
-                    if walkToElevator.reapply and now >= walkToElevator.reapply then
-                        walkToElevator.animTrack:Play(0.2)
-                        walkToElevator.reapply = walkToElevator.reapply2
-                        walkToElevator.reapply2 = nil
-                    end
-                end
-            end
+        -- Point camera at the elevator (horizontally only, keep same height)
+        local cam = Workspace.CurrentCamera
+        if cam then
+            local camPos = cam.CFrame.Position
+            local targetPos = elevatorPart.Position
+            local lookAtPos = Vector3.new(targetPos.X, camPos.Y, targetPos.Z)
+            cam.CFrame = CFrame.lookAt(camPos, lookAtPos)
         end
     end
 
@@ -5082,7 +4975,7 @@ do
         if Auto.ChaseQuit then pcall(chaseQuit) end
         if Auto.Ability.On then pcall(autoAbility) end
         if Auto.tick then pcall(Auto.tick, dt) end
-        if Auto.WalkToElevator then pcall(stepWalkToElevator) end
+        if Auto.PointCameraToElevator then pcall(stepPointCamToElevator) end
         tmr = tmr + dt
         if tmr > 0.3 then tmr = 0; pcall(maintainWrap); pcall(maintainInspire) end
         if Auto.Default then pcall(stepDefault) else dflt.last = nil end
@@ -5096,7 +4989,7 @@ do
     function Auto.Unload()
         Auto.Instant = false
         Auto.Inspire.Auto, Auto.Inspire.Instant = false, false
-        Auto.WalkToElevator = false
+        Auto.PointCameraToElevator = false
         pcall(maintainWrap)
         pcall(maintainInspire)
         unhookSwim()
@@ -11092,11 +10985,11 @@ Twisted's Kill Radius: triggers when any Twisted is within its own kill radius p
         for _, list in ipairs({ ... }) do for _, c in ipairs(list) do out[#out + 1] = c end end
         return out
     end
-    local function walkToElevatorControls()
+    local function pointCamToElevatorControls()
         return {
-            { t = "text", text = "Continuously walks your character to the elevator when enabled. Stops when toggled off. The elevator is located at Workspace.Elevators.Elevator.Elevator." },
-            { t = "toggle", text = "Auto Walk To Elevator", get = function() return Auto.WalkToElevator end,
-                set = function(v) Auto.WalkToElevator = v; Auto.Status = v and "Auto Walk to Elevator on" or "Auto Walk to Elevator off" end },
+            { t = "text", text = "Continuously points your camera at the elevator (Workspace.Elevators.Elevator.Elevator). You hold W/Up to walk; the camera stays locked on the elevator for natural movement." },
+            { t = "toggle", text = "Auto Point Camera To Elevator", get = function() return Auto.PointCameraToElevator end,
+                set = function(v) Auto.PointCameraToElevator = v; Auto.Status = v and "Auto Point Camera to Elevator on" or "Auto Point Camera to Elevator off" end },
         }
     end
     local secs = {
@@ -11106,7 +10999,7 @@ Twisted's Kill Radius: triggers when any Twisted is within its own kill radius p
             { head("Auto Run (Treadmill Machines)") }, autoRun,
             { head("Instant Calibration Success") }, instantCal,
             { head("Chase Safety") }, chaseSafetyControls()) },
-        { title = "Movement", controls = walkToElevatorControls() },
+        { title = "Movement", controls = pointCamToElevatorControls() },
         { title = "Ability", controls = (function()
             local A = Auto.Ability
             local I = Auto.Inspire
@@ -11275,7 +11168,7 @@ Features.world = {
 
 Features.automation = {
     serialize = function() return { Snap = Auto.Snap, TapRate = Auto.TapRate, InstantDelay = Auto.InstantDelay, Feedback = Auto.Feedback, InstantKinds = { default = Auto.InstantKinds.default, circle = Auto.InstantKinds.circle, treadmill = Auto.InstantKinds.treadmill }, SwimmyHide = Auto.SwimmyHide, SwimmyCoins = Auto.SwimmyCoins, SwimmyHideCoins = Auto.SwimmyHideCoins, SwimmyInstantCoins = Auto.SwimmyInstantCoins, SwimmyCoinEvery = Auto.SwimmyCoinEvery, SwimmyRapid = Auto.SwimmyRapid, SwimmyRapidRate = Auto.SwimmyRapidRate, InspireSpeed = Auto.Inspire.Speed, InspireDelay = Auto.Inspire.Delay,
-        WalkToElevator = Auto.WalkToElevator,
+        PointCameraToElevator = Auto.PointCameraToElevator,
         ChaseQuitMode = Auto.ChaseQuitMode, ChaseQuitStuds = Auto.ChaseQuitStuds, ChaseQuitExtra = Auto.ChaseQuitExtra, ChaseQuitOnlyChased = Auto.ChaseQuitOnlyChased, ChaseQuitLethals = Auto.ChaseQuitLethals,
         Revive = { Selected = Auto.Revive.SelectedName, Priority = Auto.Revive.Priority, Friends = Auto.Revive.Friends, Everyone = Auto.Revive.Everyone, Cooldown = Auto.Revive.Cooldown, MaxTries = Auto.Revive.MaxTries } } end,
     apply = function(data)               -- the auto skill check switches are saved by the "switches" entry
@@ -11289,7 +11182,7 @@ Features.automation = {
         for _, k in ipairs({ "Feedback", "SwimmyHide", "SwimmyHideCoins", "SwimmyCoins", "SwimmyInstantCoins", "SwimmyCoinEvery", "SwimmyRapid" }) do
             if type(data[k]) == "boolean" then Auto[k] = data[k] end
         end
-        if type(data.WalkToElevator) == "boolean" then Auto.WalkToElevator = data.WalkToElevator end
+        if type(data.PointCameraToElevator) == "boolean" then Auto.PointCameraToElevator = data.PointCameraToElevator end
         Auto.TapRate = math.clamp(tonumber(data.TapRate) or Auto.TapRate, 0, 20)
         Auto.InstantDelay = math.clamp(tonumber(data.InstantDelay) or Auto.InstantDelay, 0, 2)
         Auto.SwimmyRapidRate = math.clamp(tonumber(data.SwimmyRapidRate) or Auto.SwimmyRapidRate, 1, 30)
@@ -19176,7 +19069,7 @@ Features.switches = {
             SpeedModifier = Speed.Enabled, InfiniteStamina = Stam.Infinite, AutoRun = Stam.AutoRun,
             Noclip = SP.noclipOn(), Fullbright = SP.fullbrightOn(), HideIchorSplats = SP.hideIchorOn(), Adblocker = SP.adblockOn(),
             AutoDefault = Auto.Default, AutoCircle = Auto.Circle, AutoTreadmill = Auto.Treadmill, AutoSwimmy = Auto.Swimmy, AutoInstant = Auto.Instant,
-            Pursuer = pc.Enabled, MoreSkillChecks = Fun.Enabled, Blotspeak = Fun.Blot.Enabled, ChaseQuit = Auto.ChaseQuit, ChaseQuitMode = Auto.ChaseQuitMode, ChaseQuitStuds = Auto.ChaseQuitStuds, ChaseQuitExtra = Auto.ChaseQuitExtra, ChaseQuitOnlyChased = Auto.ChaseQuitOnlyChased, ChaseQuitLethals = Auto.ChaseQuitLethals, WalkToElevator = Auto.WalkToElevator, Ctrllock = Fun.Ctrl.On,
+            Pursuer = pc.Enabled, MoreSkillChecks = Fun.Enabled, Blotspeak = Fun.Blot.Enabled, ChaseQuit = Auto.ChaseQuit, ChaseQuitMode = Auto.ChaseQuitMode, ChaseQuitStuds = Auto.ChaseQuitStuds, ChaseQuitExtra = Auto.ChaseQuitExtra, ChaseQuitOnlyChased = Auto.ChaseQuitOnlyChased, ChaseQuitLethals = Auto.ChaseQuitLethals, PointCameraToElevator = Auto.PointCameraToElevator, Ctrllock = Fun.Ctrl.On,
             ToonChatBoxes = Fun.TChat.Enabled, ToonChatSounds = Fun.TChat.Sounds, ToonChatRoleplay = Fun.TChat.RPStyle,
             ToonChatCustomTime = Fun.TChat.CustomTime, ToonChatByLength = Fun.TChat.ByLength, ToonChatTime = Fun.TChat.Time,
             HideDisplayNames = Fun.Names.HideDisplay, HideTitles = Fun.Names.HideTitle, HideUsernames = Fun.Names.HideUser, ToonNamesAboveHeads = Fun.Names.ToonUser,
@@ -19221,7 +19114,7 @@ Features.switches = {
         if type(d.ChaseQuitExtra) == "number" then Auto.ChaseQuitExtra = math.clamp(d.ChaseQuitExtra, 0, 60) end
         if has("ChaseQuitOnlyChased") then Auto.ChaseQuitOnlyChased = d.ChaseQuitOnlyChased end
         if has("ChaseQuitLethals") then Auto.ChaseQuitLethals = d.ChaseQuitLethals end
-        if has("WalkToElevator") then Auto.WalkToElevator = d.WalkToElevator end
+        if has("PointCameraToElevator") then Auto.PointCameraToElevator = d.PointCameraToElevator end
         if has("AutoUseItems") then Features.autoitems.setUse(d.AutoUseItems) end
         if has("AutoHeal") then Features.autoitems.setHeal(d.AutoHeal) end
         if has("AutoEscapeSquirm") then Features.autoitems.setEscape(d.AutoEscapeSquirm) end
