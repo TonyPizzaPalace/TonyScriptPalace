@@ -3968,6 +3968,12 @@ local Auto = {
     SwimmyRapid = false,        -- keep collecting coins non-stop, SwimmyRapidRate per second
     SwimmyRapidRate = 4,
     ChaseQuit = false,      -- Chase Safety: leave the machine the moment a Twisted is chasing you (even mid skill check)
+    ChaseQuitMode = "Chase Only",   -- "Chase Only" | "Distance In Studs" | "Twisted's Kill Radius"
+    ChaseQuitStuds = 25,            -- distance in studs when mode is "Distance In Studs"
+    ChaseQuitExtra = 12,            -- extra studs beyond kill radius when mode is "Twisted's Kill Radius"
+    ChaseQuitOnlyChased = true,     -- only trigger while a Twisted is actively chasing you
+    ChaseQuitLethals = false,       -- include lethal Twisteds in the check
+    WalkToElevator = false,           -- Auto Walk to Elevator: continuously walk to the elevator part
     Ability = { On = false, Custom = false, All = false, Spotted = false, Chasing = false, Heal = false, Hurt = false, NearPlayer = false, NearSpecific = false, NearFriends = false, NearNames = "", UseRange = true, Distance = 20, Status = "Off" },   -- Auto Ability. Custom = only when the chosen conditions are met (All = every one of them, otherwise any one)
     Aura = { Machine = false, Item = false, Present = false, Reach = 4, Status = "Off" },   -- proximity auras: press the nearest machine / item / present prompt for you the moment you are in reach
     Give = { On = false, Mode = "Nearest Player", Names = "", Message = "Toon:1", Distance = 22, OpenSlot = false, Status = "Off" },   -- Auto Give Presents
@@ -4444,27 +4450,146 @@ do
         return watch
     end
 
+    -- ---------------------------------------------------------- CHASE SAFETY HELPERS
+    -- Borrowed logic from Auto Heal (Features.autoitems) for distance / kill radius checks
+    local function norm(s)
+        s = tostring(s or ""):lower():gsub("[%s'&%-_]", "")
+        s = s:gsub("^twisted", ""):gsub("monster$", "")
+        return s
+    end
+    local function val(m, n)
+        local a = m:GetAttribute(n)
+        if a ~= nil then return a end
+        local v = m:FindFirstChild(n)
+        if v and v:IsA("ValueBase") then return v.Value end
+    end
+    local mdCache = {}
+    local function mdata(m)
+        local e = mdCache[m.Name]
+        if not e or (not e.data and os.clock() - e.at > 5) then
+            local md = ReplicatedStorage:FindFirstChild("MonsterData")
+            local mod = md and (md:FindFirstChild(m.Name) or md:FindFirstChild((m.Name:gsub("^Twisted", "")) .. "Monster"))
+            local ok, t = false, nil
+            if mod and mod:IsA("ModuleScript") then ok, t = pcall(require, mod) end
+            e = { data = (ok and type(t) == "table") and t or false, at = os.clock() }
+            mdCache[m.Name] = e
+        end
+        return e.data or nil
+    end
+    local function rootOf(m) return m.PrimaryPart or m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true) end
+    local function killRadiusOf(m)
+        local folder = m:FindFirstChild("Chaser")
+        local nv = folder and folder:FindFirstChild("KillRadius")
+        if nv and nv:IsA("NumberValue") then return nv.Value end
+        local d = mdata(m)
+        return tonumber(d and d.KillRadius) or 4
+    end
+    local function isLethal(m, base)
+        if base:find("dioda", 1, true) then return true end
+        local d = mdata(m)
+        return d and (d.Lethal == true or d.Rarity == "Lethal")
+    end
+    local function shouldIgnoreTwisted(m, base, includeLethals)
+        if base:find("dessa", 1, true) then return true end
+        if isLethal(m, base) and not includeLethals then return true end
+        if base == "connie" then return true end
+        if base == "blott" or base == "blot" then return true end
+        if base == "squirm" then return true end
+        if base == "gourdy" then
+            if val(m, "AngryAnimPlayed") == true or (tonumber(val(m, "GourdyRagePercent")) or 0) >= 50 then return false end
+            return true
+        end
+        if base == "glisten" then
+            if val(m, "GlistenActivated") == true then return false end
+            if val(m, "SuppressChasingUntilActivated") == true then return true end
+            return false
+        end
+        if base == "waxwell" then
+            if val(m, "SuppressChasingUntilActivated") == true then return true end
+            return false
+        end
+        if base == "rodger" or base == "razzledazzle" or base == "astro" then
+            if val(m, "Chasing") == true or val(m, "Attacking") == true or val(m, "BeamActive") == true then return false end
+            return true
+        end
+        return false
+    end
+
     -- ---------------------------------------------------------- CHASE SAFETY
     -- While any Twisted (not Dessa) is chasing you and you are on a machine, you are taken off it: the same "Stop" the machine's Stop button sends
     -- (the button itself is locked during a skill check, this is not), then the game's own client-side unwind, which aborts a skill check in progress.
     -- Because it checks every frame, starting a machine while chased gets you kicked straight back off.
+    -- Modes:
+    --   "Chase Only" - original behavior: triggers when a Twisted is actively chasing you
+    --   "Distance In Studs" - triggers when any Twisted is within ChaseQuitStuds studs (or its kill radius, whichever is larger)
+    --   "Twisted's Kill Radius" - triggers when any Twisted is within its kill radius + ChaseQuitExtra studs
     local cq = { last = 0 }
     local function chaseQuit()
         if os.clock() - cq.last < 0.4 then return end
         local ch = LP.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
         local dec = ch and ch:FindFirstChild("Decoding")
         local machine = dec and dec:IsA("ObjectValue") and dec.Value or nil
         if not (machine and machine.Parent) then return end      -- not on a machine
-        local n = chaseWatch().n
-        if n <= 0 then return end
+
+        local mode = Auto.ChaseQuitMode or "Chase Only"
+        local onlyChased = Auto.ChaseQuitOnlyChased ~= false
+        local includeLethals = Auto.ChaseQuitLethals == true
+        local trigger = false
+        local reason = ""
+        local count = 0
+
+        if mode == "Chase Only" then
+            -- Original behavior: check for actively chasing Twisteds
+            local watch = chaseWatch()
+            if watch.n > 0 then
+                trigger = true
+                count = watch.n
+                reason = count == 1 and "A Twisted is chasing you" or (count .. " Twisteds are chasing you")
+            end
+        else
+            -- Distance-based modes: check all Twisteds in the room
+            local cr = Workspace:FindFirstChild("CurrentRoom")
+            local chasedNow = (tonumber(LP:GetAttribute("ChaseCount")) or 0) > 0
+            for _, room in ipairs(cr and cr:GetChildren() or {}) do
+                local mons = room:FindFirstChild("Monsters")
+                for _, m in ipairs(mons and mons:GetChildren() or {}) do
+                    if m:IsA("Model") then
+                        local base = norm(m.Name)
+                        if not isDessa(m) and not shouldIgnoreTwisted(m, base, includeLethals) then
+                            local r = rootOf(m)
+                            if r and hrp then
+                                local d = (r.Position - hrp.Position).Magnitude
+                                local kr = killRadiusOf(m)
+                                local limit
+                                if mode == "Distance In Studs" then
+                                    limit = math.max(Auto.ChaseQuitStuds or 25, kr)
+                                else -- "Twisted's Kill Radius"
+                                    limit = kr + (Auto.ChaseQuitExtra or 12)
+                                end
+                                local isClose = d <= limit
+                                local isChasing = flagOn(m, "Chasing") and not flagOn(m, "LostInterest") and chasesMe(m) ~= false
+                                if isClose and (not onlyChased or isChasing or chasedNow) then
+                                    trigger = true
+                                    count += 1
+                                    reason = string.format("%s was %.0f studs away (limit %.0f)", m.Name:gsub("^Twisted", ""):gsub("Monster$", ""), d, limit)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if not trigger then return end
         cq.last = os.clock()
         local stats = machine:FindFirstChild("Stats")
         local stop = stats and stats:FindFirstChild("StopInteracting")
         if stop and stop:IsA("RemoteEvent") then pcall(stop.FireServer, stop, "Stop") end
         local ui = try(require, ReplicatedStorage.Modules.ClientUI.GeneratorUIController)
         if ui and ui.ForceDisengage then pcall(ui.ForceDisengage) end
-        Auto.Status = "Chase Safety: left the machine (" .. n .. " chasing you)"
-        if Auto.onChaseQuit then pcall(Auto.onChaseQuit, "A Twisted is chasing you. Chase Safety took you off the machine.") end
+        Auto.Status = "Chase Safety: left the machine (" .. reason .. ")"
+        if Auto.onChaseQuit then pcall(Auto.onChaseQuit, reason .. ". Chase Safety took you off the machine.") end
     end
 
     -- ---------------------------------------------------------- AUTO ABILITY
@@ -4808,6 +4933,147 @@ do
         end
     end
 
+    -- ---------------------------------------------------------- AUTO WALK TO ELEVATOR
+    -- Continuously walks to the Elevator part inside the Elevator model inside the Elevators folder
+    local walkToElevator = { last = 0, animTrack = nil, animSrc = nil, reapply = 0, reapply2 = 0 }
+    local function pickWalkAnim(ch)
+        -- Find the Walk or Run animation in the character's Animations folder
+        -- Priority: Walk > Run (and Transform_Walk > Transform_Run)
+        local anims = ch:FindFirstChild("Animations")
+        if not anims then return nil end
+        local variant = ch:GetAttribute("Transformed") and "transform" or "base"
+        local sets = { base = {}, transform = {} }
+        for _, a in ipairs(anims:GetChildren()) do
+            if a:IsA("Animation") and a.AnimationId ~= "" and a.AnimationId ~= "rbxassetid://0" then
+                local n = (a.Name:match("^(%a+)_%d+$") or a.Name):lower()
+                local v = "base"
+                if #n > 9 and n:sub(1, 9) == "transform" then v = "transform"; n = n:sub(10) end
+                if n == "walk" or n == "run" then local l = sets[v]; l[#l + 1] = a end
+            end
+        end
+        -- Prefer Walk over Run
+        for _, name in ipairs({ "walk", "run" }) do
+            for v = 1, 2 do
+                local set = (v == 1) and sets[variant] or sets.base
+                for _, a in ipairs(set) do
+                    local n = (a.Name:match("^(%a+)_%d+$") or a.Name):lower()
+                    if n == name then return a end
+                end
+            end
+        end
+        return nil
+    end
+    local function stepWalkToElevator()
+        -- Handle disabled state first - stop animation and return
+        if not Auto.WalkToElevator then
+            if walkToElevator.animTrack then
+                pcall(function() walkToElevator.animTrack:Stop(0.2) end)
+                walkToElevator.animTrack = nil
+                walkToElevator.animSrc = nil
+                walkToElevator.reapply = 0
+                walkToElevator.reapply2 = 0
+            end
+            return
+        end
+        local ch = LP.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+        if not (hrp and hum and hum.Health > 0) then
+            -- Character not valid, stop animation
+            if walkToElevator.animTrack then
+                pcall(function() walkToElevator.animTrack:Stop(0.2) end)
+                walkToElevator.animTrack = nil
+                walkToElevator.animSrc = nil
+                walkToElevator.reapply = 0
+                walkToElevator.reapply2 = 0
+            end
+            return
+        end
+
+        -- Find the Elevator part: Workspace.Elevators.Elevator.Elevator
+        local elevators = Workspace:FindFirstChild("Elevators")
+        local elevatorModel = elevators and elevators:FindFirstChild("Elevator")
+        local elevatorPart = elevatorModel and elevatorModel:FindFirstChild("Elevator")
+        if not (elevatorPart and elevatorPart:IsA("BasePart")) then
+            if walkToElevator.animTrack then
+                pcall(function() walkToElevator.animTrack:Stop(0.2) end)
+                walkToElevator.animTrack = nil
+                walkToElevator.animSrc = nil
+                walkToElevator.reapply = 0
+                walkToElevator.reapply2 = 0
+            end
+            return end
+
+        -- Check if already at the elevator (within 5 studs)
+        local dist = (hrp.Position - elevatorPart.Position).Magnitude
+        if dist < 5 then
+            if walkToElevator.animTrack then
+                pcall(function() walkToElevator.animTrack:Stop(0.2) end)
+                walkToElevator.animTrack = nil
+                walkToElevator.animSrc = nil
+                walkToElevator.reapply = 0
+                walkToElevator.reapply2 = 0
+            end
+            return end
+
+        -- Ensure humanoid is in a walkable state
+        if hum.Sit then hum.Sit = false end
+        if hum.PlatformStand then hum.PlatformStand = false end
+        if hum.WalkSpeed <= 0 then hum.WalkSpeed = 16 end
+
+        -- Walk to the elevator
+        local now = os.clock()
+        if now - walkToElevator.last < 0.1 then return end
+        walkToElevator.last = now
+
+        hum:MoveTo(elevatorPart.Position)
+
+        -- Check if actually moving (velocity check like the game's runAnim)
+        -- This stops animation when stuck against walls
+        local v = hrp.AssemblyLinearVelocity
+        local horizontalSpeed = v and Vector3.new(v.X, 0, v.Z).Magnitude or 0
+        local isMoving = horizontalSpeed > 0.5
+
+        -- Manually play the Walk/Run animation from the character's Animations folder
+        -- With periodic reapply to ensure replication to other players (like game's runAnim)
+        local animator = hum:FindFirstChildOfClass("Animator")
+        if animator then
+            local src = pickWalkAnim(ch)
+            if src and src ~= walkToElevator.animSrc then
+                -- Animation changed (e.g. transformed), reload
+                if walkToElevator.animTrack then
+                    pcall(function() walkToElevator.animTrack:Stop(0.2) end)
+                end
+                local ok, tr = pcall(animator.LoadAnimation, animator, src)
+                if ok and tr then
+                    walkToElevator.animTrack = tr
+                    walkToElevator.animSrc = src
+                    walkToElevator.reapply = now + 0.3
+                    walkToElevator.reapply2 = now + 1.0
+                    tr.Priority = Enum.AnimationPriority.Action4
+                    tr.Looped = true
+                    if isMoving then tr:Play(0.2) end
+                end
+            elseif walkToElevator.animTrack then
+                -- Start/stop based on whether actually moving
+                if isMoving and not walkToElevator.animTrack.IsPlaying then
+                    walkToElevator.animTrack:Play(0.2)
+                    walkToElevator.reapply = now + 0.3
+                    walkToElevator.reapply2 = now + 1.0
+                elseif not isMoving and walkToElevator.animTrack.IsPlaying then
+                    walkToElevator.animTrack:Stop(0.2)
+                elseif isMoving then
+                    -- Periodic reapply to ensure animation replicates to other players
+                    if walkToElevator.reapply and now >= walkToElevator.reapply then
+                        walkToElevator.animTrack:Play(0.2)
+                        walkToElevator.reapply = walkToElevator.reapply2
+                        walkToElevator.reapply2 = nil
+                    end
+                end
+            end
+        end
+    end
+
     -- ---------------------------------------------------------- MAIN LOOP
     local tmr = 0
     connect(RunService.RenderStepped, function(dt)
@@ -4816,6 +5082,7 @@ do
         if Auto.ChaseQuit then pcall(chaseQuit) end
         if Auto.Ability.On then pcall(autoAbility) end
         if Auto.tick then pcall(Auto.tick, dt) end
+        if Auto.WalkToElevator then pcall(stepWalkToElevator) end
         tmr = tmr + dt
         if tmr > 0.3 then tmr = 0; pcall(maintainWrap); pcall(maintainInspire) end
         if Auto.Default then pcall(stepDefault) else dflt.last = nil end
@@ -4829,6 +5096,7 @@ do
     function Auto.Unload()
         Auto.Instant = false
         Auto.Inspire.Auto, Auto.Inspire.Instant = false, false
+        Auto.WalkToElevator = false
         pcall(maintainWrap)
         pcall(maintainInspire)
         unhookSwim()
@@ -10790,16 +11058,46 @@ local function buildAutomationPage()
             { t = "slider", text = "Response Delay (Seconds)", min = 0, max = 2, dec = 2, step = 0.05,
                 get = function() return Auto.InstantDelay end, set = function(v) Auto.InstantDelay = v end },
     }
-    local chaseSafety = {
-            { t = "text", text = "Gets you off the machine the instant any Twisted starts chasing you. It works mid skill check too, and if you start extracting while a Twisted is chasing you, you get kicked right back off. Twisted Dessa doesn't count (she always comes for you once and only hurts with her charged attacks, so that's the only time you need to get off), and neither does your own Pursuer." },
+    local function chaseSafetyControls()
+        local ctl = {
+            { t = "text", text = "Gets you off the machine when a Twisted gets too close. Choose how it detects danger:" },
             { t = "toggle", text = "Force Quit Machine When A Twisted Chases You", get = function() return Auto.ChaseQuit end,
                 set = function(v) Auto.ChaseQuit = v; Auto.Status = v and "Chase Safety on" or "Chase Safety off" end },
-    }
+            { t = "dropdown", text = "Trigger Mode", get = function() return Auto.ChaseQuitMode end,
+                options = function() return { "Chase Only", "Distance In Studs", "Twisted's Kill Radius" } end,
+                set = function(o) Auto.ChaseQuitMode = o; refreshPage() end },
+            { t = "text", text = [[
+Chase Only: the original behavior — triggers the moment a Twisted starts actively chasing you.
+Distance In Studs: triggers when any Twisted is within the set distance (or its kill radius, whichever is larger).
+Twisted's Kill Radius: triggers when any Twisted is within its own kill radius plus the extra studs you set.]] },
+        }
+        local mode = Auto.ChaseQuitMode
+        if mode == "Distance In Studs" then
+            ctl[#ctl + 1] = { t = "slider", text = "Trigger Distance (Studs)", min = 3, max = 80, dec = 0, step = 1,
+                get = function() return Auto.ChaseQuitStuds end, set = function(v) Auto.ChaseQuitStuds = v end }
+        elseif mode == "Twisted's Kill Radius" then
+            ctl[#ctl + 1] = { t = "slider", text = "Extra Studs Beyond Kill Radius", min = 0, max = 60, dec = 0, step = 1,
+                get = function() return Auto.ChaseQuitExtra end, set = function(v) Auto.ChaseQuitExtra = v end }
+        end
+        ctl[#ctl + 1] = { t = "toggle", text = "Only While A Twisted Is Chasing Me", get = function() return Auto.ChaseQuitOnlyChased end,
+            set = function(v) Auto.ChaseQuitOnlyChased = v end }
+        ctl[#ctl + 1] = { t = "toggle", text = "Include Lethal Twisteds", get = function() return Auto.ChaseQuitLethals end,
+            set = function(v) Auto.ChaseQuitLethals = v end }
+        ctl[#ctl + 1] = { t = "text", text = "Only While Chasing: when on, distance modes only trigger if a Twisted is actively chasing you (or the game's ChaseCount > 0). When off, they trigger purely on distance. Lethal Twisteds (ones that kill outright, plus Dioda) are skipped unless Include Lethal Twisteds is on. Dessa, Connie and Blot himself are never counted. Your own Pursuer is never counted." }
+        return ctl
+    end
     local function head(t) return { t = "text", text = t, font = "bold" } end
     local function cat(...)
         local out = {}
         for _, list in ipairs({ ... }) do for _, c in ipairs(list) do out[#out + 1] = c end end
         return out
+    end
+    local function walkToElevatorControls()
+        return {
+            { t = "text", text = "Continuously walks your character to the elevator when enabled. Stops when toggled off. The elevator is located at Workspace.Elevators.Elevator.Elevator." },
+            { t = "toggle", text = "Auto Walk To Elevator", get = function() return Auto.WalkToElevator end,
+                set = function(v) Auto.WalkToElevator = v; Auto.Status = v and "Auto Walk to Elevator on" or "Auto Walk to Elevator off" end },
+        }
     end
     local secs = {
         { title = "Machines", controls = cat(
@@ -10807,7 +11105,8 @@ local function buildAutomationPage()
             { head("Swimmy Barnaby") }, swimmy,
             { head("Auto Run (Treadmill Machines)") }, autoRun,
             { head("Instant Calibration Success") }, instantCal,
-            { head("Chase Safety") }, chaseSafety) },
+            { head("Chase Safety") }, chaseSafetyControls()) },
+        { title = "Movement", controls = walkToElevatorControls() },
         { title = "Ability", controls = (function()
             local A = Auto.Ability
             local I = Auto.Inspire
@@ -10976,6 +11275,8 @@ Features.world = {
 
 Features.automation = {
     serialize = function() return { Snap = Auto.Snap, TapRate = Auto.TapRate, InstantDelay = Auto.InstantDelay, Feedback = Auto.Feedback, InstantKinds = { default = Auto.InstantKinds.default, circle = Auto.InstantKinds.circle, treadmill = Auto.InstantKinds.treadmill }, SwimmyHide = Auto.SwimmyHide, SwimmyCoins = Auto.SwimmyCoins, SwimmyHideCoins = Auto.SwimmyHideCoins, SwimmyInstantCoins = Auto.SwimmyInstantCoins, SwimmyCoinEvery = Auto.SwimmyCoinEvery, SwimmyRapid = Auto.SwimmyRapid, SwimmyRapidRate = Auto.SwimmyRapidRate, InspireSpeed = Auto.Inspire.Speed, InspireDelay = Auto.Inspire.Delay,
+        WalkToElevator = Auto.WalkToElevator,
+        ChaseQuitMode = Auto.ChaseQuitMode, ChaseQuitStuds = Auto.ChaseQuitStuds, ChaseQuitExtra = Auto.ChaseQuitExtra, ChaseQuitOnlyChased = Auto.ChaseQuitOnlyChased, ChaseQuitLethals = Auto.ChaseQuitLethals,
         Revive = { Selected = Auto.Revive.SelectedName, Priority = Auto.Revive.Priority, Friends = Auto.Revive.Friends, Everyone = Auto.Revive.Everyone, Cooldown = Auto.Revive.Cooldown, MaxTries = Auto.Revive.MaxTries } } end,
     apply = function(data)               -- the auto skill check switches are saved by the "switches" entry
         if type(data) ~= "table" then return end
@@ -10988,11 +11289,17 @@ Features.automation = {
         for _, k in ipairs({ "Feedback", "SwimmyHide", "SwimmyHideCoins", "SwimmyCoins", "SwimmyInstantCoins", "SwimmyCoinEvery", "SwimmyRapid" }) do
             if type(data[k]) == "boolean" then Auto[k] = data[k] end
         end
+        if type(data.WalkToElevator) == "boolean" then Auto.WalkToElevator = data.WalkToElevator end
         Auto.TapRate = math.clamp(tonumber(data.TapRate) or Auto.TapRate, 0, 20)
         Auto.InstantDelay = math.clamp(tonumber(data.InstantDelay) or Auto.InstantDelay, 0, 2)
         Auto.SwimmyRapidRate = math.clamp(tonumber(data.SwimmyRapidRate) or Auto.SwimmyRapidRate, 1, 30)
         Auto.Inspire.Speed = math.clamp(tonumber(data.InspireSpeed) or Auto.Inspire.Speed, 0.5, 6)
         Auto.Inspire.Delay = math.clamp(tonumber(data.InspireDelay) or Auto.Inspire.Delay, 0, 2)
+        if type(data.ChaseQuitMode) == "string" then Auto.ChaseQuitMode = data.ChaseQuitMode end
+        if type(data.ChaseQuitStuds) == "number" then Auto.ChaseQuitStuds = math.clamp(data.ChaseQuitStuds, 3, 80) end
+        if type(data.ChaseQuitExtra) == "number" then Auto.ChaseQuitExtra = math.clamp(data.ChaseQuitExtra, 0, 60) end
+        if type(data.ChaseQuitOnlyChased) == "boolean" then Auto.ChaseQuitOnlyChased = data.ChaseQuitOnlyChased end
+        if type(data.ChaseQuitLethals) == "boolean" then Auto.ChaseQuitLethals = data.ChaseQuitLethals end
         if type(data.Revive) == "table" then
             local R, d = Auto.Revive, data.Revive
             if type(d.Selected) == "string" then R.SelectedName = d.Selected end
@@ -18869,7 +19176,7 @@ Features.switches = {
             SpeedModifier = Speed.Enabled, InfiniteStamina = Stam.Infinite, AutoRun = Stam.AutoRun,
             Noclip = SP.noclipOn(), Fullbright = SP.fullbrightOn(), HideIchorSplats = SP.hideIchorOn(), Adblocker = SP.adblockOn(),
             AutoDefault = Auto.Default, AutoCircle = Auto.Circle, AutoTreadmill = Auto.Treadmill, AutoSwimmy = Auto.Swimmy, AutoInstant = Auto.Instant,
-            Pursuer = pc.Enabled, MoreSkillChecks = Fun.Enabled, Blotspeak = Fun.Blot.Enabled, ChaseQuit = Auto.ChaseQuit, Ctrllock = Fun.Ctrl.On,
+            Pursuer = pc.Enabled, MoreSkillChecks = Fun.Enabled, Blotspeak = Fun.Blot.Enabled, ChaseQuit = Auto.ChaseQuit, ChaseQuitMode = Auto.ChaseQuitMode, ChaseQuitStuds = Auto.ChaseQuitStuds, ChaseQuitExtra = Auto.ChaseQuitExtra, ChaseQuitOnlyChased = Auto.ChaseQuitOnlyChased, ChaseQuitLethals = Auto.ChaseQuitLethals, WalkToElevator = Auto.WalkToElevator, Ctrllock = Fun.Ctrl.On,
             ToonChatBoxes = Fun.TChat.Enabled, ToonChatSounds = Fun.TChat.Sounds, ToonChatRoleplay = Fun.TChat.RPStyle,
             ToonChatCustomTime = Fun.TChat.CustomTime, ToonChatByLength = Fun.TChat.ByLength, ToonChatTime = Fun.TChat.Time,
             HideDisplayNames = Fun.Names.HideDisplay, HideTitles = Fun.Names.HideTitle, HideUsernames = Fun.Names.HideUser, ToonNamesAboveHeads = Fun.Names.ToonUser,
@@ -18909,6 +19216,12 @@ Features.switches = {
         if has("MoreSkillChecks") then Fun.Enabled = d.MoreSkillChecks; Fun.Status = d.MoreSkillChecks and "On" or "Off" end
         if has("Blotspeak") then Fun.Blot.Set(d.Blotspeak) end
         if has("ChaseQuit") then Auto.ChaseQuit = d.ChaseQuit == true end
+        if type(d.ChaseQuitMode) == "string" then Auto.ChaseQuitMode = d.ChaseQuitMode end
+        if type(d.ChaseQuitStuds) == "number" then Auto.ChaseQuitStuds = math.clamp(d.ChaseQuitStuds, 3, 80) end
+        if type(d.ChaseQuitExtra) == "number" then Auto.ChaseQuitExtra = math.clamp(d.ChaseQuitExtra, 0, 60) end
+        if has("ChaseQuitOnlyChased") then Auto.ChaseQuitOnlyChased = d.ChaseQuitOnlyChased end
+        if has("ChaseQuitLethals") then Auto.ChaseQuitLethals = d.ChaseQuitLethals end
+        if has("WalkToElevator") then Auto.WalkToElevator = d.WalkToElevator end
         if has("AutoUseItems") then Features.autoitems.setUse(d.AutoUseItems) end
         if has("AutoHeal") then Features.autoitems.setHeal(d.AutoHeal) end
         if has("AutoEscapeSquirm") then Features.autoitems.setEscape(d.AutoEscapeSquirm) end
