@@ -4477,7 +4477,7 @@ do
     local HP
     local aa = { last = 0, busy = false }
     -- the two Auto Heal conditions (for a Toon whose ability heals): Auto Heal's own trigger, and being hurt. They live in Features.autoitems, which is built later.
-    local function healWatch() local fa = Features.autoitems; return (fa and fa.wouldHeal and fa.wouldHeal()) and true or false end
+    local function healWatch() local fa = Features.autoitems; return (fa and fa.wouldAbilityHeal and fa.wouldAbilityHeal()) and true or false end
     local function hurtNow() local fa = Features.autoitems; return (fa and fa.isHurt and fa.isHurt()) and true or false end
     local function autoAbility()
         local A = Auto.Ability
@@ -10827,7 +10827,34 @@ local function buildAutomationPage()
                     set = function(o) A.All = (o == "All Of The Ones I Pick"); refreshPage() end }
                 ctl[#ctl + 1] = { t = "toggle", text = "When Immediately Spotted By A Twisted", get = function() return A.Spotted end, set = function(v) A.Spotted = v end }
                 ctl[#ctl + 1] = { t = "toggle", text = "While A Twisted Is Chasing Me", get = function() return A.Chasing end, set = function(v) A.Chasing = v end }
-                ctl[#ctl + 1] = { t = "toggle", text = "When Auto Heal Would Heal", get = function() return A.Heal end, set = function(v) A.Heal = v end }
+                ctl[#ctl + 1] = { t = "toggle", text = "When A Twisted Is Too Close", get = function() return A.Heal end, set = function(v) A.Heal = v; refreshPage() end }
+                local fa = Features.autoitems
+                local B = fa and fa.AbHeal
+                if A.Heal and B then      -- the Ability's own copy of the Auto Heal check: nothing here is shared with Auto Heal
+                    ctl[#ctl + 1] = { t = "dropdown", text = "Twisted Check", get = function() return B.Mode end, options = function() return fa.MODES end, set = function(o) B.Mode = o; refreshPage() end }
+                    if B.Mode == fa.MODES[1] then
+                        ctl[#ctl + 1] = { t = "slider", text = "Trigger When A Twisted Is Within (Studs)", min = 3, max = 80, dec = 0, step = 1, get = function() return B.Studs end, set = function(v) B.Studs = v end }
+                    else
+                        ctl[#ctl + 1] = { t = "slider", text = "Extra Studs Beyond Kill Radius", min = 0, max = 60, dec = 0, step = 1, get = function() return B.Extra end, set = function(v) B.Extra = v end }
+                    end
+                    ctl[#ctl + 1] = { t = "toggle", text = "Include Lethal Twisteds", get = function() return B.Lethals end, set = function(v) B.Lethals = v end }
+                    ctl[#ctl + 1] = { t = "dropdown", text = "Trigger Check When", get = function() return B.When end, options = function() return fa.WHENS end, set = function(o) B.When = o end }
+                    ctl[#ctl + 1] = { t = "toggle", text = "Only While A Twisted Is Chasing Me", get = function() return B.OnlyChased end, set = function(v) B.OnlyChased = v end }
+                    ctl[#ctl + 1] = { t = "slider", text = "Wait Before Triggering (Seconds)", min = 0, max = 5, dec = 2, step = 0.05, get = function() return B.Delay end, set = function(v) B.Delay = v end }
+                    ctl[#ctl + 1] = { t = "toggle", text = "Don't Trigger While Spared", get = function() return B.SkipSpared end, set = function(v) B.SkipSpared = v end }
+                    ctl[#ctl + 1] = { t = "slider", text = "Trigger On Squirm's Grab When This Many Seconds Are Left", min = 0.3, max = 3.5, dec = 1, step = 0.1, get = function() return B.SquirmLeft end, set = function(v) B.SquirmLeft = v end }
+                    ctl[#ctl + 1] = { t = "toggle", text = "Also Trigger Near Connie Machines", get = function() return B.Connie end, set = function(v) B.Connie = v; refreshPage() end }
+                    if B.Connie then
+                        ctl[#ctl + 1] = { t = "slider", text = "Connie Machine Distance For Ability (Studs)", min = 5, max = 60, dec = 0, step = 1, get = function() return B.ConnieStuds end, set = function(v) B.ConnieStuds = v end }
+                    end
+                    ctl[#ctl + 1] = { t = "input", text = "Always Count These Twisteds For Ability", placeholder = "e.g. Rodger, Astro", get = function() return B.Always end, set = function(txt) B.Always = tostring(txt or "") end }
+                    ctl[#ctl + 1] = { t = "input", text = "Never Count These Twisteds For Ability", placeholder = "e.g. Boxten, Shrimpo", get = function() return B.Never end, set = function(txt) B.Never = tostring(txt or "") end }
+                    ctl[#ctl + 1] = { t = "readout", text = "Closest To Triggering The Ability", get = function()
+                        local b = fa.abilityClose and fa.abilityClose()
+                        return b and string.format("%s, %.0f studs (limit %.0f)", b.name, b.dist, b.limit) or "Nothing counted"
+                    end }
+                    ctl[#ctl + 1] = { t = "text", text = "This is the Ability's own copy of the Auto Heal check: it has its own distance, kill radius, wait, Spared, Squirm and Connie settings and its own Always / Never lists, so changing it never changes Auto Heal. It works whether or not Auto Heal is on. Lethal Twisteds (the ones that kill outright, and Dioda) are skipped unless Include Lethal Twisteds is on. Dessa, Connie and Blot himself are never counted." }
+                end
                 ctl[#ctl + 1] = { t = "toggle", text = "While I'm Hurt", get = function() return A.Hurt end, set = function(v) A.Hurt = v end }
                 ctl[#ctl + 1] = { t = "toggle", text = "When Near A Player", get = function() return A.NearPlayer end, set = function(v) A.NearPlayer = v end }
                 ctl[#ctl + 1] = { t = "toggle", text = "When Near A Specific Player", get = function() return A.NearSpecific end, set = function(v) A.NearSpecific = v end }
@@ -10837,7 +10864,7 @@ local function buildAutomationPage()
                 ctl[#ctl + 1] = { t = "slider", text = "Near Distance", min = 5, max = 120, dec = 0, step = 1, get = function() return A.Distance end, set = function(v) A.Distance = v end }
                 ctl[#ctl + 1] = { t = "readout", text = "Near Range In Use", get = function() local r, src = Auto.abilityRange(); return string.format("%.0f studs (%s)", r, src) end }
                 ctl[#ctl + 1] = { t = "text", text = "The near conditions count other players who are in the round and alive. With Use My Toon's Ability Range on, the distance is your Toon's live ProximityRange, or else its AbilityRange / HealRange / PlayerRadius from the game's Toon data; the Near Distance slider is used when the switch is off or your Toon has none." }
-                ctl[#ctl + 1] = { t = "text", text = "For a Toon whose ability heals you. When Auto Heal Would Heal is true at the moment Auto Heal would use an item: a Twisted too close or you're inside its kill radius, or Squirm's grab nearly out of time. It follows the Auto Heal settings (distance, only while chased, wait, Spared, Heal When) and works even if Auto Heal itself is off. While I'm Hurt is true whenever you're missing health. Pick both and set the conditions to All to heal only when you're hurt and in danger." }
+                ctl[#ctl + 1] = { t = "text", text = "For a Toon whose ability heals you. When A Twisted Is Too Close is true at the moment the Twisted check above says so, using its own settings: a Twisted too close or you're inside its kill radius, or Squirm's grab nearly out of time. It follows the Auto Heal settings (distance, only while chased, wait, Spared, Heal When) and works even if Auto Heal itself is off. While I'm Hurt is true whenever you're missing health. Pick both and set the conditions to All to heal only when you're hurt and in danger." }
                 ctl[#ctl + 1] = { t = "text", text = "Immediately spotted: the moment a Twisted starts chasing you (only stays true for about a second). While chasing: for as long as a Twisted is still chasing you and hasn't lost interest. If you pick nothing, it waits forever and never fires." }
             end
             ctl[#ctl + 1] = { t = "readout", text = "Auto Ability", get = function() return A.Status end }
@@ -11012,6 +11039,10 @@ Features.autoitems = (function()
     }
     local MODES = { "Distance In Studs", "Twisted's Kill Radius" }
     local WHENS = { "I'm Hurt", "I'm On One Heart" }
+    -- Auto Ability's own copy of the Auto Heal check (its own studs / kill radius / wait / lists, not shared with Auto Heal), plus Lethals in or out
+    A.AbHeal = { Mode = MODES[1], Studs = 25, Extra = 12, When = WHENS[1], OnlyChased = true, Delay = 0.35, SkipSpared = true, SquirmLeft = 1.0,
+                 Connie = true, ConnieStuds = 20, Always = "", Never = "", Lethals = false }
+    A.MODES, A.WHENS = MODES, WHENS
     local ESC_STYLES = { "Instant (Fastest The Server Allows)", "Mash At A Set Speed" }
     local HEAL_IDS = { "Bandage", "HealthKit", "ExtraHeart" }
     local HEAL_NAMES = { Bandage = "Bandage", HealthKit = "Health Kit", ExtraHeart = "Extra Heart" }
@@ -11136,13 +11167,16 @@ Features.autoitems = (function()
         return s
     end
     local setCache = {}
-    local function setOf(key)           -- the Always / Never lists, as sets of normalised names
-        local src = A.Heal[key]
-        local e = setCache[key]
+    local function setOf(key, H)        -- the Always / Never lists of Auto Heal (or of the settings table H), as sets of normalised names
+        H = H or A.Heal
+        local src = H[key]
+        local c = setCache[H]
+        if not c then c = {}; setCache[H] = c end
+        local e = c[key]
         if not e or e.src ~= src then
             e = { src = src, set = {} }
             for n in tostring(src or ""):gmatch("[^,;\n]+") do e.set[norm(n)] = true end
-            setCache[key] = e
+            c[key] = e
         end
         return e.set
     end
@@ -11166,13 +11200,13 @@ Features.autoitems = (function()
         return e.data or nil
     end
     local function rootOf(m) return m.PrimaryPart or m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true) end
-    local function whyIgnored(m, base, ch)      -- nil = this Twisted counts, otherwise the reason it doesn't
-        if setOf("Never")[base] then return "on your Never list" end
-        if setOf("Always")[base] then return nil end
+    local function whyIgnored(m, base, ch, H)      -- nil = this Twisted counts, otherwise the reason it doesn't. H.Lethals (Auto Ability only) lets the lethal ones count.
+        if setOf("Never", H)[base] then return "on your Never list" end
+        if setOf("Always", H)[base] then return nil end
         if base:find("dessa", 1, true) then return "Dessa" end
-        if base:find("dioda", 1, true) then return "lethal (Dioda)" end
+        if base:find("dioda", 1, true) and not (H and H.Lethals) then return "lethal (Dioda)" end
         local d = mdata(m)
-        if d and (d.Lethal == true or d.Rarity == "Lethal") then return "lethal" end
+        if d and (d.Lethal == true or d.Rarity == "Lethal") and not (H and H.Lethals) then return "lethal" end
         if base == "connie" then return "Connie is passive" end
         if base == "blott" or base == "blot" then return "Blot himself is passive" end
         if base == "squirm" then
@@ -11271,8 +11305,8 @@ Features.autoitems = (function()
         if ok and fake then n -= 1 end
         return n > 0
     end
-    local function scan(ch, hrp)
-        local H = A.Heal
+    local function scan(ch, hrp, Hs)
+        local H = Hs or A.Heal
         local chased = chasedNow()
         local best, bestOver
         local function consider(name, d, limit, inside)
@@ -11287,7 +11321,7 @@ Features.autoitems = (function()
                 if m:IsA("Model") then
                     local base = norm(m.Name)
                     if base == "blott" then blot = m end
-                    if base ~= "squirm" and (chased or not H.OnlyChased) and not whyIgnored(m, base, ch) then      -- Squirm is timed instead (below)
+                    if base ~= "squirm" and (chased or not H.OnlyChased) and not whyIgnored(m, base, ch, H) then      -- Squirm is timed instead (below)
                         local r = rootOf(m)
                         if r then
                             local d = (r.Position - hrp.Position).Magnitude
@@ -11298,7 +11332,7 @@ Features.autoitems = (function()
                     end
                 end
             end
-            if blot and not setOf("Never").blott then
+            if blot and not setOf("Never", H).blott then
                 local kr = killRadiusOf(blot)
                 local limit = H.Mode == MODES[1] and math.max(H.Studs, kr) or (kr + H.Extra)
                 for _, arm in ipairs(blotHands(room)) do
@@ -11320,7 +11354,7 @@ Features.autoitems = (function()
             end
         end
         -- Squirm doesn't hurt you when he grabs you, only when the grab runs out. So his grab counts once it has H.SquirmLeft seconds left.
-        if not setOf("Never").squirm then
+        if not setOf("Never", H).squirm then
             local left = squirmLeft(ch)
             if left then
                 local over = left - H.SquirmLeft
@@ -11462,6 +11496,29 @@ Features.autoitems = (function()
         dg.result = true
         return true
     end
+    local ag = { since = nil, hurtAt = -100, lastHP = nil, at = -1, result = false, close = nil }
+    function A.wouldAbilityHeal()        -- Auto Ability's own version: the same kind of check as Auto Heal, but with A.AbHeal's settings
+        local now = os.clock()
+        if now - ag.at < 0.05 then return ag.result end
+        ag.at, ag.result = now, false
+        local H = A.AbHeal
+        local ch, hum, hrp = myChar()
+        if not ch then ag.since = nil; ag.close = nil; return false end
+        local best, over = scan(ch, hrp, H)
+        ag.close = best
+        local bonus = math.max(tonumber(ch:GetAttribute("BonusHearts")) or 0, 0)
+        local hpNow = hum.Health + bonus
+        if ag.lastHP and hpNow < ag.lastHP - 0.001 then ag.hurtAt = now end
+        ag.lastHP = hpNow
+        if (H.SkipSpared and isSpared(ch)) or not (best and over <= 0) then ag.since = nil; return false end
+        ag.since = ag.since or now
+        if not best.secs and now - math.max(ag.since, ag.hurtAt) < H.Delay then return false end
+        local total = hum.Health + bonus + math.max(tonumber(ch:GetAttribute("ShieldHearts")) or 0, 0)
+        if H.When == WHENS[2] and total > 1.001 then return false end
+        ag.result = true
+        return true
+    end
+    function A.abilityClose() return ag.close end
     function A.isHurt()
         local ch, hum = myChar()
         return ch ~= nil and hum ~= nil and hum.Health < hum.MaxHealth - 0.001
@@ -11647,7 +11704,9 @@ UI.hints["2nd Choice"] = "Used when the 1st choice isn't available. Picking an i
 UI.hints["3rd Choice"] = "Used when neither of the first two is available."
 UI.hints["Include Extra Heart"] = "Lets Auto Heal use Extra Hearts too (a bonus heart that absorbs your next hit). It's ranked in the Heal Priority list below."
 UI.hints["Use Extra Hearts Until I Have This Many Bonus Hearts"] = "Stops Auto Heal from stacking more Extra Hearts than this."
-UI.hints["When Auto Heal Would Heal"] = "True when Auto Heal's trigger is met: a Twisted too close or you're inside its kill radius, or Squirm's grab nearly out of time. Uses the Auto Heal settings, even if Auto Heal is off."
+UI.hints["When A Twisted Is Too Close"] = "True when a Twisted gets too close or you're inside its kill radius, or Squirm's grab is nearly out of time. It uses its own settings, shown below once it's on, not Auto Heal's. "
+UI.hints["Include Lethal Twisteds"] = "Lets the lethal Twisteds (the ones that kill outright, and Dioda) count for this check. Off by default, like Auto Heal, which can't save you from them."
+UI.hints["Legacy When Auto Heal Would Heal"] = "True when Auto Heal's trigger is met: a Twisted too close or you're inside its kill radius, or Squirm's grab nearly out of time. Uses the Auto Heal settings, even if Auto Heal is off."
 UI.hints["While I'm Hurt"] = "True whenever you're missing health."
 UI.hints["Only Heal While A Twisted Is Chasing Me"] = "Auto Heal stays quiet unless the game says a Twisted is chasing you. Squirm's grab, Blot's hands and Connie Machines still count."
 UI.hints["Wait Before Healing (Seconds)"] = "A Twisted has to stay close this long before you're healed, and the wait starts over whenever you lose health. Squirm's grab never waits."
@@ -18817,6 +18876,7 @@ Features.switches = {
             ToonChatColors = Fun.Names.ChatColor, ToonChatNames = Fun.Names.ChatName, DuplicatesBySkin = Fun.Names.DupSkin, DuplicatesByNumber = Fun.Names.DupNum,
             AutoAbility = Auto.Ability.On, AutoAbilityCustom = Auto.Ability.Custom, AutoAbilityAll = Auto.Ability.All,
             AutoAbilitySpotted = Auto.Ability.Spotted, AutoAbilityChasing = Auto.Ability.Chasing, AutoAbilityHeal = Auto.Ability.Heal, AutoAbilityHurt = Auto.Ability.Hurt,
+            AutoAbilityHealCheck = (function() local B = Features.autoitems.AbHeal; return { Mode = B.Mode, Studs = B.Studs, Extra = B.Extra, When = B.When, OnlyChased = B.OnlyChased, Delay = B.Delay, SkipSpared = B.SkipSpared, SquirmLeft = B.SquirmLeft, Connie = B.Connie, ConnieStuds = B.ConnieStuds, Always = B.Always, Never = B.Never, Lethals = B.Lethals } end)(),
             AutoAbilityNearPlayer = Auto.Ability.NearPlayer, AutoAbilityNearSpecific = Auto.Ability.NearSpecific, AutoAbilityNearFriends = Auto.Ability.NearFriends,
             AutoAbilityNearNames = Auto.Ability.NearNames, AutoAbilityUseRange = Auto.Ability.UseRange, AutoAbilityDistance = Auto.Ability.Distance,
             MachineAura = Auto.Aura.Machine, ItemAura = Auto.Aura.Item, PresentAura = Auto.Aura.Present, AuraReach = Auto.Aura.Reach,
@@ -18869,6 +18929,17 @@ Features.switches = {
         end
         for k, key in pairs({ AutoAbilityNearPlayer = "NearPlayer", AutoAbilityNearSpecific = "NearSpecific", AutoAbilityNearFriends = "NearFriends", AutoAbilityUseRange = "UseRange" }) do
             if type(d[k]) == "boolean" then Auto.Ability[key] = d[k] end
+        end
+        if type(d.AutoAbilityHealCheck) == "table" then
+            local B, s = Features.autoitems.AbHeal, d.AutoAbilityHealCheck
+            if s.Mode == Features.autoitems.MODES[1] or s.Mode == Features.autoitems.MODES[2] then B.Mode = s.Mode end
+            if s.When == Features.autoitems.WHENS[1] or s.When == Features.autoitems.WHENS[2] then B.When = s.When end
+            for _, r in ipairs({ { "Studs", 3, 80 }, { "Extra", 0, 60 }, { "Delay", 0, 5 }, { "SquirmLeft", 0.3, 3.5 }, { "ConnieStuds", 5, 60 } }) do
+                if type(s[r[1]]) == "number" then B[r[1]] = math.clamp(s[r[1]], r[2], r[3]) end
+            end
+            for _, k in ipairs({ "OnlyChased", "SkipSpared", "Connie", "Lethals" }) do if type(s[k]) == "boolean" then B[k] = s[k] end end
+            if type(s.Always) == "string" then B.Always = s.Always end
+            if type(s.Never) == "string" then B.Never = s.Never end
         end
         if type(d.AutoAbilityNearNames) == "string" then Auto.Ability.NearNames = d.AutoAbilityNearNames end
         if type(d.AutoAbilityDistance) == "number" then Auto.Ability.Distance = math.clamp(d.AutoAbilityDistance, 5, 120) end
