@@ -293,6 +293,7 @@ local Cfg = {
         } },
         Doors      = { Enabled = true, Fill = true, Color = C(255, 128, 0), HideUsed = false },
         Presents   = { Enabled = true, Fill = true, Color = "Christmas", Carried = true, CarriedColor = C(0, 255, 0) },   -- the Christmas26Present models in the room's Christmas26Presents folder; Carried = also the CarriedPresentTrail models in Workspace.Christmas26CarryTrail (same green as the Toons ESP)
+        GiftTree   = { Enabled = true, Fill = true, Color = "Christmas" },   -- the Christmas26GiftTree model (where you leave presents), red and green like the presents
         CoalSatchel = { Enabled = true, Fill = true, Color = "Christmas" },   -- Twisted Coal's CoalSatchel model
         WrappingTape = { Enabled = true, Fill = true, Color = "Christmas" },   -- the Wrapping Tape Supplies (ChristmasToken)
         StarPillows = { Enabled = true, Fill = true, Mode = "All", Color = C(0, 0, 255), OtherDiff = false, OtherColor = C(255, 0, 255),
@@ -638,6 +639,11 @@ do
                     end
                 end
             end
+            if cats.GiftTree.Enabled then
+                local f = room:FindFirstChild("Christmas26Presents")
+                local t = (f and f:FindFirstChild("Christmas26GiftTree")) or room:FindFirstChild("Christmas26GiftTree")
+                if t and t:IsA("Model") then add(t, cats.GiftTree.Color, "GiftTree") end
+            end
             if cats.CoalSatchel.Enabled then
                 for _, n in ipairs({ "HolidayPickups", "Items", "FreeArea" }) do
                     local f = room:FindFirstChild(n)
@@ -744,6 +750,11 @@ do
                 for _, tr in ipairs(f:GetChildren()) do
                     if tr.Name == "CarriedPresentTrail" then add(tr, cats.Presents.CarriedColor, "Presents") end
                 end
+            end
+        end
+        if cats.GiftTree.Enabled then       -- the game tags the tree (Christmas26GiftTree), so one that sits somewhere unexpected is still found
+            for _, t in ipairs(game:GetService("CollectionService"):GetTagged("Christmas26GiftTree")) do
+                if t:IsA("Model") and t:IsDescendantOf(Workspace) then add(t, cats.GiftTree.Color, "GiftTree") end
             end
         end
         if cats.WrappingTape.Enabled then       -- the game also tags the supplies, so ones that sit somewhere unexpected are still found
@@ -3973,10 +3984,9 @@ local Auto = {
     ChaseQuitExtra = 12,            -- extra studs beyond kill radius when mode is "Twisted's Kill Radius"
     ChaseQuitOnlyChased = true,     -- only trigger while a Twisted is actively chasing you
     ChaseQuitLethals = false,       -- include lethal Twisteds in the check
-    PointCameraToElevator = false,   -- Auto Point Camera to Elevator: keep camera pointed at elevator while you walk
     WalkToElevator = false,          -- Auto Walk To Elevator: walks you to the elevator along a path (for going AFK) and keeps doing it until you turn it off
     Ability = { On = false, Custom = false, All = false, Spotted = false, Chasing = false, Heal = false, Hurt = false, NearPlayer = false, NearSpecific = false, NearFriends = false, NearNames = "", UseRange = true, Distance = 20, Status = "Off" },   -- Auto Ability. Custom = only when the chosen conditions are met (All = every one of them, otherwise any one)
-    Aura = { Machine = false, Item = false, Present = false, Reach = 4, Status = "Off" },   -- proximity auras: press the nearest machine / item / present prompt for you the moment you are in reach
+    Aura = { Machine = false, Item = false, Present = false, Tree = false, Reach = 4, Status = "Off" },   -- proximity auras: press the nearest machine / item / present prompt for you the moment you are in reach
     Give = { On = false, Mode = "Nearest Player", Names = "", Message = "Toon:1", Distance = 22, OpenSlot = false, Status = "Off" },   -- Auto Give Presents
     Inspire = { Auto = false, Instant = false, Speed = 3, Delay = 0 },   -- Brusha's paint minigame. Auto = swipe for you, Instant = skip it. Speed is in screen widths per second, Delay in seconds
     Status = "Idle",
@@ -4653,12 +4663,13 @@ do
     --   Machine Aura  Workspace.CurrentRoom.<room>.Generators.<machine> prompt, when you are not on a machine (Character.Decoding) and nothing is chasing you
     --   Item Aura     Items.<item>.Prompt.ProximityPrompt, when your Inventory (Slot1-3, "None" = empty) has a free slot (tapes do not need one)
     --   Present Aura  the prompts tagged Christmas26PickUpPrompt, when you are not carrying a present (attribute Christmas26Present / a CarriedPresent on your Toon)
+    --   Tree Aura     the "Leave Present" prompt under the tree (Christmas26GiftTree.UnderTree.ProximityPrompt, 12 studs = the game's TREE_RANGE), when you ARE carrying a present
     -- Auto Give Presents sends what the game's own give button sends:  ReplicatedStorage.Events.Christmas26Gift:FireServer("Give", <their Toon in InGamePlayers>, "Toon:1")
     -- ("Toon:1" is the line for your Toon, "Generic:1" to "Generic:11" are the general ones). The game gives a present within GIVE_RANGE (20 studs).
     ;(function()
         local CS = game:GetService("CollectionService")
         local Aura, Give = Auto.Aura, Auto.Give
-        local cd = { machine = 0, item = 0, present = 0, give = 0 }
+        local cd = { machine = 0, item = 0, present = 0, tree = 0, give = 0 }
         -- things that never use an inventory slot, so Item Aura takes them even when it is full: tapes, Research Capsules (both kinds) and Ornaments
         local NO_SLOT = { Tape = true, ResearchCapsule = true, Capsule = true, OrnamentCollectibleItem = true }
         local acc = 0
@@ -4760,6 +4771,25 @@ do
                 Aura.Status = press(best) and "Present Aura: picked up a present" or "Present Aura: the press failed"
             end
         end
+        local function treeAura(now, root)
+            if not carrying() then return end
+            if now - cd.tree < 0.4 then return end
+            local best, bestD
+            for _, tree in ipairs(CS:GetTagged("Christmas26GiftTree")) do
+                if tree:IsDescendantOf(Workspace) then
+                    local ut = tree:FindFirstChild("UnderTree")
+                    local pr = (ut and ut:FindFirstChildWhichIsA("ProximityPrompt", true)) or tree:FindFirstChildWhichIsA("ProximityPrompt", true)
+                    if pr then
+                        local d = reach(pr, root)
+                        if d and (not bestD or d < bestD) then best, bestD = pr, d end
+                    end
+                end
+            end
+            if best then
+                cd.tree = now
+                Aura.Status = press(best) and "Tree Aura: left a present under the tree" or "Tree Aura: the press failed"
+            end
+        end
         local function giveStep(now, root)
             if not carrying() then Give.Status = "Waiting, you aren't carrying a present"; return end
             if now - cd.give < 0.6 then return end
@@ -4806,20 +4836,21 @@ do
             acc += dt
             if acc < 0.03 then return end      -- about once a frame
             acc = 0
-            if not (Aura.Machine or Aura.Item or Aura.Present or Give.On) then return end
+            if not (Aura.Machine or Aura.Item or Aura.Present or Aura.Tree or Give.On) then return end
             if not (LP.Character and LP.Character.Parent == Workspace:FindFirstChild("InGamePlayers")) then
-                if Aura.Machine or Aura.Item or Aura.Present then Aura.Status = "Waiting for a round" end
+                if Aura.Machine or Aura.Item or Aura.Present or Aura.Tree then Aura.Status = "Waiting for a round" end
                 if Give.On then Give.Status = "Waiting for a round" end
                 return
             end
             local root = LP.Character:FindFirstChild("HumanoidRootPart")
             if not (root and iAmAlive()) then return end
             local now = os.clock()
-            if (Aura.Machine or Aura.Item or Aura.Present) and not fireproximityprompt then Aura.Status = "Your executor has no fireproximityprompt" end
+            if (Aura.Machine or Aura.Item or Aura.Present or Aura.Tree) and not fireproximityprompt then Aura.Status = "Your executor has no fireproximityprompt" end
             if fireproximityprompt then
                 if Aura.Machine then pcall(machineAura, now, root) end
                 if Aura.Item then pcall(itemAura, now, root) end
                 if Aura.Present then pcall(presentAura, now, root) end
+                if Aura.Tree then pcall(treeAura, now, root) end
             end
             if Give.On then pcall(giveStep, now, root) end
         end
@@ -4933,41 +4964,6 @@ do
             end
         end
     end
-
-    -- ---------------------------------------------------------- AUTO POINT CAMERA TO ELEVATOR
-    -- Continuously points camera at the Elevator part (Workspace.Elevators.Elevator.Elevator)
-    -- User holds W/Up to walk; camera keeps pointing at elevator for natural movement
-    local pointCamToElevator = { last = 0 }
-
-    local function stepPointCamToElevator()
-        if not Auto.PointCameraToElevator then return end
-
-        local ch = LP.Character
-        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-        local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-        if not (hrp and hum and hum.Health > 0) then return end
-
-        -- Find the Elevator part: Workspace.Elevators.Elevator.Elevator
-        local elevators = Workspace:FindFirstChild("Elevators")
-        local elevatorModel = elevators and elevators:FindFirstChild("Elevator")
-        local elevatorPart = elevatorModel and elevatorModel:FindFirstChild("Elevator")
-        if not (elevatorPart and elevatorPart:IsA("BasePart")) then return end
-
-        -- Throttle updates
-        local now = os.clock()
-        if now - pointCamToElevator.last < 0.03 then return end
-        pointCamToElevator.last = now
-
-        -- Point camera at the elevator (horizontally only, keep same height)
-        local cam = Workspace.CurrentCamera
-        if cam then
-            local camPos = cam.CFrame.Position
-            local targetPos = elevatorPart.Position
-            local lookAtPos = Vector3.new(targetPos.X, camPos.Y, targetPos.Z)
-            cam.CFrame = CFrame.lookAt(camPos, lookAtPos)
-        end
-    end
-
 
     -- ---------------------------------------------------------- AUTO WALK TO ELEVATOR
     -- Walks your character to the elevator by itself (for going AFK), along a PathfindingService route.
@@ -5113,7 +5109,6 @@ do
         if Auto.ChaseQuit then pcall(chaseQuit) end
         if Auto.Ability.On then pcall(autoAbility) end
         if Auto.tick then pcall(Auto.tick, dt) end
-        if Auto.PointCameraToElevator then pcall(stepPointCamToElevator) end
         if Auto.WalkToElevator then pcall(stepWalk) elseif walk.active then pcall(stopWalk) end
         tmr = tmr + dt
         if tmr > 0.3 then tmr = 0; pcall(maintainWrap); pcall(maintainInspire) end
@@ -5128,7 +5123,6 @@ do
     function Auto.Unload()
         Auto.Instant = false
         Auto.Inspire.Auto, Auto.Inspire.Instant = false, false
-        Auto.PointCameraToElevator = false
         Auto.WalkToElevator = false
         pcall(stopWalk)
         pcall(function() RunService:UnbindFromRenderStep(WALK_BIND) end)
@@ -9683,7 +9677,7 @@ local function pretty(n) return ITEM_LABELS[n] or (n:gsub("(%l)(%u)", "%1 %2")) 
 
 local function resetESPColors()
     local c, d = Cfg.Categories, DEF.Categories
-    for _, k in ipairs({ "Players", "Twisteds", "Ichorlings", "GlitterGlue", "Tendrils", "BlotHands", "RazzleVines", "IchorPuddles", "GigiStash", "Elevator", "Doors", "Bookshelves", "StarPillows", "AstroHallucinations", "Flasks", "Presents", "CoalSatchel", "WrappingTape" }) do c[k].Color = d[k].Color end
+    for _, k in ipairs({ "Players", "Twisteds", "Ichorlings", "GlitterGlue", "Tendrils", "BlotHands", "RazzleVines", "IchorPuddles", "GigiStash", "Elevator", "Doors", "Bookshelves", "StarPillows", "AstroHallucinations", "Flasks", "Presents", "GiftTree", "CoalSatchel", "WrappingTape" }) do c[k].Color = d[k].Color end
     c.Presents.CarriedColor = d.Presents.CarriedColor
     Cfg.OutlineColor = DEF.OutlineColor
     for k, cat in pairs(c) do if type(cat) == "table" and d[k] and d[k].OutlineColor ~= nil then cat.OutlineColor = d[k].OutlineColor end end
@@ -9822,6 +9816,10 @@ local function buildESPPage()
         tg("Highlight Carried Presents", cats.Presents, "Carried"),
         cl("Carried Present Color", cats.Presents, "CarriedColor", DEF.Categories.Presents),
         { t = "text", text = "The presents lying around the Christmas map (Christmas26Present). Highlight Carried Presents also outlines the presents Toons drag behind them (the CarriedPresentTrail models), in their own color: green by default, the same as the Toons ESP." },
+    } }
+    secs[#secs + 1] = { title = "Christmas Gift Tree", controls = {
+        tg("Enabled", cats.GiftTree, "Enabled"), tg("Fill", cats.GiftTree, "Fill"), cl("Color", cats.GiftTree, "Color", DEF.Categories.GiftTree),
+        { t = "text", text = "The Christmas tree you leave presents under (Christmas26GiftTree). Red and green like the presents by default." },
     } }
     secs[#secs + 1] = { title = "Twisted Coal's Satchel", controls = {
         tg("Enabled", cats.CoalSatchel, "Enabled"), tg("Fill", cats.CoalSatchel, "Fill"), cl("Color", cats.CoalSatchel, "Color", DEF.Categories.CoalSatchel),
@@ -9992,7 +9990,7 @@ local function buildESPPage()
     end
     local SEC_CAT = { Toons = "Players", Ichorlings = "Ichorlings", Twisteds = "Twisteds", Machines = "Generators", Elevator = "Elevator",
         ["Twisted Gigi's Stash"] = "GigiStash", ["Star Pillows"] = "StarPillows", ["Glitter Glue Puddle"] = "GlitterGlue", Bookshelves = "Bookshelves",
-        Presents = "Presents", ["Twisted Coal's Satchel"] = "CoalSatchel", ["Wrapping Tape Supplies"] = "WrappingTape", ["Trick or Treat Doors"] = "Doors",
+        Presents = "Presents", ["Christmas Gift Tree"] = "GiftTree", ["Twisted Coal's Satchel"] = "CoalSatchel", ["Wrapping Tape Supplies"] = "WrappingTape", ["Trick or Treat Doors"] = "Doors",
         Items = "Items", ["Twisted Sprout's Tendrils"] = "Tendrils", ["Twisted Blot's Hands"] = "BlotHands", ["Twisted Razzle & Dazzle's Vines"] = "RazzleVines",
         ["Twisted Astro's Hallucinations"] = "AstroHallucinations", ["Ichor Puddles"] = "IchorPuddles", ["Ichor And Ambrosia Flasks"] = "Flasks" }
     for _, pair in ipairs({ { "Twisted Hover Info", "Twisteds" }, { "Machine Hover Info", "Machines" } }) do      -- hover sections sit right after the section they belong to
@@ -11128,11 +11126,8 @@ Twisted's Kill Radius: triggers when any Twisted is within its own kill radius p
         for _, list in ipairs({ ... }) do for _, c in ipairs(list) do out[#out + 1] = c end end
         return out
     end
-    local function pointCamToElevatorControls()
+    local function walkToElevatorControls()
         return {
-            { t = "text", text = "Continuously points your camera at the elevator (Workspace.Elevators.Elevator.Elevator). You hold W/Up to walk; the camera stays locked on the elevator for natural movement." },
-            { t = "toggle", text = "Auto Point Camera To Elevator", get = function() return Auto.PointCameraToElevator end,
-                set = function(v) Auto.PointCameraToElevator = v; Auto.Status = v and "Auto Point Camera to Elevator on" or "Auto Point Camera to Elevator off" end },
             { t = "text", text = "Walks your character to the elevator by itself, so you can go AFK. It finds a route around walls and jumps when it has to. It walks the same way a held movement key does (no key presses, and the game window doesn't need to be focused), so your real walking animation plays for everyone. It keeps going until you turn it off: reaching the elevator doesn't switch it off, and if you get pushed away it walks you back. It waits while you're on a machine." },
             { t = "toggle", text = "Auto Walk To Elevator", get = function() return Auto.WalkToElevator end,
                 set = function(v) Auto.WalkToElevator = v; if not v then Auto.WalkStatus = "Off" end end },
@@ -11146,7 +11141,7 @@ Twisted's Kill Radius: triggers when any Twisted is within its own kill radius p
             { head("Auto Run (Treadmill Machines)") }, autoRun,
             { head("Instant Calibration Success") }, instantCal,
             { head("Chase Safety") }, chaseSafetyControls()) },
-        { title = "Movement", controls = pointCamToElevatorControls() },
+        { title = "Movement", controls = walkToElevatorControls() },
         { title = "Ability", controls = (function()
             local A = Auto.Ability
             local I = Auto.Inspire
@@ -11230,6 +11225,8 @@ Twisted's Kill Radius: triggers when any Twisted is within its own kill radius p
                 { t = "text", text = "Picks up nearby items as soon as you can, while your inventory has a free slot. Tapes, Research Capsules and Ornaments don't use a slot, so they are taken even when it is full." },
                 { t = "toggle", text = "Present Aura", get = function() return U.Present end, set = function(v) U.Present = v; U.Status = v and "On" or "Off" end },
                 { t = "text", text = "Picks up the closest present as soon as you can, whenever you aren't already carrying one." },
+                { t = "toggle", text = "Gift Tree Aura", get = function() return U.Tree end, set = function(v) U.Tree = v; U.Status = v and "On" or "Off" end },
+                { t = "text", text = "Leaves your present under the Christmas tree as soon as you are close enough, whenever you are carrying one." },
                 { t = "slider", text = "Extra Reach", min = 0, max = 60, dec = 0, step = 1, get = function() return U.Reach end, set = function(v) U.Reach = v end },
                 { t = "text", text = "Extra Reach adds studs on top of each prompt's own distance. Tested in a live round: the server took a press on a 10-stud item prompt from 17.95 studs away, and ignored presses from 19 and farther. So it is lenient by roughly 8 studs, not unlimited. 4 is a safe default for every prompt type (it stays inside the limit whether the slack is a fixed amount or a multiple of the prompt's distance). Raise it a little at a time; if presses start doing nothing, you've gone past it." },
                 { t = "readout", text = "Auras", get = function() return U.Status end },
@@ -11315,7 +11312,7 @@ Features.world = {
 
 Features.automation = {
     serialize = function() return { Snap = Auto.Snap, TapRate = Auto.TapRate, InstantDelay = Auto.InstantDelay, Feedback = Auto.Feedback, InstantKinds = { default = Auto.InstantKinds.default, circle = Auto.InstantKinds.circle, treadmill = Auto.InstantKinds.treadmill }, SwimmyHide = Auto.SwimmyHide, SwimmyCoins = Auto.SwimmyCoins, SwimmyHideCoins = Auto.SwimmyHideCoins, SwimmyInstantCoins = Auto.SwimmyInstantCoins, SwimmyCoinEvery = Auto.SwimmyCoinEvery, SwimmyRapid = Auto.SwimmyRapid, SwimmyRapidRate = Auto.SwimmyRapidRate, InspireSpeed = Auto.Inspire.Speed, InspireDelay = Auto.Inspire.Delay,
-        PointCameraToElevator = Auto.PointCameraToElevator, WalkToElevator = Auto.WalkToElevator,
+        WalkToElevator = Auto.WalkToElevator,
         ChaseQuitMode = Auto.ChaseQuitMode, ChaseQuitStuds = Auto.ChaseQuitStuds, ChaseQuitExtra = Auto.ChaseQuitExtra, ChaseQuitOnlyChased = Auto.ChaseQuitOnlyChased, ChaseQuitLethals = Auto.ChaseQuitLethals,
         Revive = { Selected = Auto.Revive.SelectedName, Priority = Auto.Revive.Priority, Friends = Auto.Revive.Friends, Everyone = Auto.Revive.Everyone, Cooldown = Auto.Revive.Cooldown, MaxTries = Auto.Revive.MaxTries } } end,
     apply = function(data)               -- the auto skill check switches are saved by the "switches" entry
@@ -11329,7 +11326,6 @@ Features.automation = {
         for _, k in ipairs({ "Feedback", "SwimmyHide", "SwimmyHideCoins", "SwimmyCoins", "SwimmyInstantCoins", "SwimmyCoinEvery", "SwimmyRapid" }) do
             if type(data[k]) == "boolean" then Auto[k] = data[k] end
         end
-        if type(data.PointCameraToElevator) == "boolean" then Auto.PointCameraToElevator = data.PointCameraToElevator end
         if type(data.WalkToElevator) == "boolean" then Auto.WalkToElevator = data.WalkToElevator end
         Auto.TapRate = math.clamp(tonumber(data.TapRate) or Auto.TapRate, 0, 20)
         Auto.InstantDelay = math.clamp(tonumber(data.InstantDelay) or Auto.InstantDelay, 0, 2)
@@ -19246,7 +19242,7 @@ Features.switches = {
             SpeedModifier = Speed.Enabled, InfiniteStamina = Stam.Infinite, AutoRun = Stam.AutoRun,
             Noclip = SP.noclipOn(), Fullbright = SP.fullbrightOn(), HideIchorSplats = SP.hideIchorOn(), Adblocker = SP.adblockOn(),
             AutoDefault = Auto.Default, AutoCircle = Auto.Circle, AutoTreadmill = Auto.Treadmill, AutoSwimmy = Auto.Swimmy, AutoInstant = Auto.Instant,
-            Pursuer = pc.Enabled, MoreSkillChecks = Fun.Enabled, Blotspeak = Fun.Blot.Enabled, ChaseQuit = Auto.ChaseQuit, ChaseQuitMode = Auto.ChaseQuitMode, ChaseQuitStuds = Auto.ChaseQuitStuds, ChaseQuitExtra = Auto.ChaseQuitExtra, ChaseQuitOnlyChased = Auto.ChaseQuitOnlyChased, ChaseQuitLethals = Auto.ChaseQuitLethals, PointCameraToElevator = Auto.PointCameraToElevator, Ctrllock = Fun.Ctrl.On,
+            Pursuer = pc.Enabled, MoreSkillChecks = Fun.Enabled, Blotspeak = Fun.Blot.Enabled, ChaseQuit = Auto.ChaseQuit, ChaseQuitMode = Auto.ChaseQuitMode, ChaseQuitStuds = Auto.ChaseQuitStuds, ChaseQuitExtra = Auto.ChaseQuitExtra, ChaseQuitOnlyChased = Auto.ChaseQuitOnlyChased, ChaseQuitLethals = Auto.ChaseQuitLethals, WalkToElevator = Auto.WalkToElevator, Ctrllock = Fun.Ctrl.On,
             ToonChatBoxes = Fun.TChat.Enabled, ToonChatSounds = Fun.TChat.Sounds, ToonChatRoleplay = Fun.TChat.RPStyle,
             ToonChatCustomTime = Fun.TChat.CustomTime, ToonChatByLength = Fun.TChat.ByLength, ToonChatTime = Fun.TChat.Time,
             HideDisplayNames = Fun.Names.HideDisplay, HideTitles = Fun.Names.HideTitle, HideUsernames = Fun.Names.HideUser, ToonNamesAboveHeads = Fun.Names.ToonUser,
@@ -19256,7 +19252,7 @@ Features.switches = {
             AutoAbilityHealCheck = (function() local B = Features.autoitems.AbHeal; return { Mode = B.Mode, Studs = B.Studs, Extra = B.Extra, When = B.When, OnlyChased = B.OnlyChased, Delay = B.Delay, SkipSpared = B.SkipSpared, SquirmLeft = B.SquirmLeft, Connie = B.Connie, ConnieStuds = B.ConnieStuds, Always = B.Always, Never = B.Never, Lethals = B.Lethals } end)(),
             AutoAbilityNearPlayer = Auto.Ability.NearPlayer, AutoAbilityNearSpecific = Auto.Ability.NearSpecific, AutoAbilityNearFriends = Auto.Ability.NearFriends,
             AutoAbilityNearNames = Auto.Ability.NearNames, AutoAbilityUseRange = Auto.Ability.UseRange, AutoAbilityDistance = Auto.Ability.Distance,
-            MachineAura = Auto.Aura.Machine, ItemAura = Auto.Aura.Item, PresentAura = Auto.Aura.Present, AuraReach = Auto.Aura.Reach,
+            MachineAura = Auto.Aura.Machine, ItemAura = Auto.Aura.Item, PresentAura = Auto.Aura.Present, TreeAura = Auto.Aura.Tree, AuraReach = Auto.Aura.Reach,
             AutoGivePresents = Auto.Give.On, GiveMode = Auto.Give.Mode, GiveNames = Auto.Give.Names, GiveMessage = Auto.Give.Message, GiveDistance = Auto.Give.Distance, GiveOpenSlot = Auto.Give.OpenSlot,
             AutoInspire = Auto.Inspire.Auto, InstantInspire = Auto.Inspire.Instant, AutoRevive = Auto.Revive.Auto,
             AntiAfk = Features.tele.AntiAfk, AutoTeleportElevator = Features.tele.AutoElevator, AutoTeleportFake = Features.tele.AutoFake,
@@ -19291,7 +19287,7 @@ Features.switches = {
         if type(d.ChaseQuitExtra) == "number" then Auto.ChaseQuitExtra = math.clamp(d.ChaseQuitExtra, 0, 60) end
         if has("ChaseQuitOnlyChased") then Auto.ChaseQuitOnlyChased = d.ChaseQuitOnlyChased end
         if has("ChaseQuitLethals") then Auto.ChaseQuitLethals = d.ChaseQuitLethals end
-        if has("PointCameraToElevator") then Auto.PointCameraToElevator = d.PointCameraToElevator end
+        if has("WalkToElevator") then Auto.WalkToElevator = d.WalkToElevator end
         if has("AutoUseItems") then Features.autoitems.setUse(d.AutoUseItems) end
         if has("AutoHeal") then Features.autoitems.setHeal(d.AutoHeal) end
         if has("AutoEscapeSquirm") then Features.autoitems.setEscape(d.AutoEscapeSquirm) end
@@ -19326,7 +19322,7 @@ Features.switches = {
         end
         if type(d.AutoAbilityNearNames) == "string" then Auto.Ability.NearNames = d.AutoAbilityNearNames end
         if type(d.AutoAbilityDistance) == "number" then Auto.Ability.Distance = math.clamp(d.AutoAbilityDistance, 5, 120) end
-        for k, key in pairs({ MachineAura = "Machine", ItemAura = "Item", PresentAura = "Present" }) do
+        for k, key in pairs({ MachineAura = "Machine", ItemAura = "Item", PresentAura = "Present", TreeAura = "Tree" }) do
             if type(d[k]) == "boolean" then Auto.Aura[key] = d[k] end
         end
         if type(d.AuraReach) == "number" then Auto.Aura.Reach = math.clamp(d.AuraReach, 0, 60) end
@@ -19371,7 +19367,7 @@ local ESP_GROUPS = {
     ["Ichorlings"] = { g = "Players" },
     ["Twisteds"] = { g = "Twisteds" },
     ["Machines"] = { g = "Objects" }, ["Twisted Gigi's Stash"] = { g = "Objects", r = "Gigi's Stash" }, ["Star Pillows"] = { g = "Objects" },
-    ["Bookshelves"] = { g = "Objects" }, ["Presents"] = { g = "Objects" }, ["Twisted Coal's Satchel"] = { g = "Objects", r = "Coal's Satchel" }, ["Wrapping Tape Supplies"] = { g = "Objects", r = "Wrapping Tape" }, ["Trick or Treat Doors"] = { g = "Objects" }, ["Elevator"] = { g = "Objects" },
+    ["Bookshelves"] = { g = "Objects" }, ["Presents"] = { g = "Objects" }, ["Christmas Gift Tree"] = { g = "Objects", r = "Christmas Tree" }, ["Twisted Coal's Satchel"] = { g = "Objects", r = "Coal's Satchel" }, ["Wrapping Tape Supplies"] = { g = "Objects", r = "Wrapping Tape" }, ["Trick or Treat Doors"] = { g = "Objects" }, ["Elevator"] = { g = "Objects" },
     ["Glitter Glue Puddle"] = { g = "Objects", r = "Glitter Glue" },
     ["Items"] = { g = "Items" }, ["Item Colors"] = { g = "Items" }, ["Item Hover Info"] = { g = "Items", r = "Item Hover" }, ["Twisted Hover Info"] = { g = "Twisteds", r = "Twisted Hover" }, ["Machine Hover Info"] = { g = "Objects", r = "Machine Hover" },
     ["Twisted Sprout's Tendrils"] = { g = "Hazards", r = "Sprout's Tendrils" },   -- the full name is 25 characters, too wide for the rail in most skins
