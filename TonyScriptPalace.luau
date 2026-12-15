@@ -3974,6 +3974,7 @@ local Auto = {
     ChaseQuitOnlyChased = true,     -- only trigger while a Twisted is actively chasing you
     ChaseQuitLethals = false,       -- include lethal Twisteds in the check
     PointCameraToElevator = false,   -- Auto Point Camera to Elevator: keep camera pointed at elevator while you walk
+    WalkToElevator = false,          -- Auto Walk To Elevator: walks you to the elevator along a path (for going AFK) and keeps doing it until you turn it off
     Ability = { On = false, Custom = false, All = false, Spotted = false, Chasing = false, Heal = false, Hurt = false, NearPlayer = false, NearSpecific = false, NearFriends = false, NearNames = "", UseRange = true, Distance = 20, Status = "Off" },   -- Auto Ability. Custom = only when the chosen conditions are met (All = every one of them, otherwise any one)
     Aura = { Machine = false, Item = false, Present = false, Reach = 4, Status = "Off" },   -- proximity auras: press the nearest machine / item / present prompt for you the moment you are in reach
     Give = { On = false, Mode = "Nearest Player", Names = "", Message = "Toon:1", Distance = 22, OpenSlot = false, Status = "Off" },   -- Auto Give Presents
@@ -4967,6 +4968,143 @@ do
         end
     end
 
+
+    -- ---------------------------------------------------------- AUTO WALK TO ELEVATOR
+    -- Walks your character to the elevator by itself (for going AFK), along a PathfindingService route.
+    -- It presses no keys and needs no window focus: every frame, AFTER the game's own controls have run, it calls Humanoid:Move(direction), which is exactly
+    -- what holding a movement key does. That matters because the game's ToonAnimate only plays the Walk animation while Humanoid.MoveDirection is not zero,
+    -- and Humanoid:MoveTo never sets it (the default controls call Move(0) every frame), which is why a MoveTo walk looked like sliding.
+    -- It stays on after you arrive (and walks you back if you get pushed away) until the toggle is switched off.
+    local PathSvc = game:GetService("PathfindingService")
+    local walk = { active = false, wps = nil, idx = 1, busy = false, gen = 0, nextPlan = 0, plannedAt = 0, plannedFor = nil, fallback = false,
+        arrived = false, lastPos = nil, lastCheck = 0, goal = nil }
+    Auto.WalkStatus = "Off"
+
+    local function walkTarget()      -- the middle of the elevator's spawn zone at floor height, else the Elevator part
+        local els = Workspace:FindFirstChild("Elevators")
+        local el = els and (els:FindFirstChild("Elevator") or els:FindFirstChildWhichIsA("Model"))
+        if not el then return nil end
+        local floor = el:FindFirstChild("Floor") or el:FindFirstChild("Base")
+        if floor and floor:IsA("BasePart") then
+            local zone = el:FindFirstChild("SpawnZones")
+            local at = (zone and zone:IsA("BasePart")) and zone or floor
+            return Vector3.new(at.Position.X, floor.Position.Y + floor.Size.Y / 2, at.Position.Z)
+        end
+        local part = el:FindFirstChild("Elevator")
+        if part and part:IsA("BasePart") then return part.Position end
+    end
+    local function flatDist(a, b) return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude end
+
+    local function stopWalk(msg)
+        walk.gen += 1                                   -- a path still being computed is thrown away when it comes back
+        walk.wps, walk.idx, walk.busy, walk.fallback, walk.arrived, walk.lastPos, walk.goal = nil, 1, false, false, false, nil, nil
+        walk.active = false                             -- with no goal the driver below stops pushing, and your own controls are back in charge the very next frame
+        Auto.WalkStatus = msg or "Off"
+    end
+
+    -- the driver: runs every frame AFTER the game's controls (they run at RenderPriority.Input), so our Move() is the last word that frame
+    local WALK_BIND = "TSP_AutoWalkToElevator"
+    pcall(function() RunService:UnbindFromRenderStep(WALK_BIND) end)
+    RunService:BindToRenderStep(WALK_BIND, Enum.RenderPriority.Input.Value + 50, function()
+        local goal = walk.goal
+        if not (Auto.WalkToElevator and goal) then return end
+        local ch = LP.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+        if not (hrp and hum and hum.Health > 0) then return end
+        local d = Vector3.new(goal.X - hrp.Position.X, 0, goal.Z - hrp.Position.Z)
+        if d.Magnitude > 0.05 then pcall(hum.Move, hum, d.Unit, false) end
+    end)
+
+    local function planWalk(hrp, target)
+        walk.busy = true
+        walk.nextPlan = os.clock() + 0.75
+        local gen = walk.gen
+        local from = hrp.Position
+        task.spawn(function()
+            local ok, path = pcall(function()
+                local pth = PathSvc:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true, AgentCanClimb = false, WaypointSpacing = 6 })
+                pth:ComputeAsync(from, target)
+                return pth
+            end)
+            if gen ~= walk.gen then return end          -- switched off (or restarted) while it was computing
+            walk.busy = false
+            walk.plannedAt, walk.plannedFor = os.clock(), target
+            if ok and path and path.Status == Enum.PathStatus.Success then
+                walk.wps, walk.idx, walk.fallback = path:GetWaypoints(), 2, false
+            else
+                walk.wps, walk.fallback = nil, true      -- no route found: just walk straight at it (still a real walk)
+            end
+        end)
+    end
+
+    local function stepWalk()
+        walk.active = true
+        local ch = LP.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+        if not (hrp and hum and hum.Health > 0) then
+            walk.wps, walk.arrived, walk.lastPos, walk.goal = nil, false, nil, nil
+            Auto.WalkStatus = "Waiting for you to have a character"
+            return
+        end
+        local dec = ch:FindFirstChild("Decoding")
+        if dec and dec:IsA("ObjectValue") and dec.Value ~= nil then
+            walk.wps, walk.lastPos, walk.goal = nil, nil, nil
+            Auto.WalkStatus = "Waiting: you're on a machine"
+            return
+        end
+        local target = walkTarget()
+        if not target then Auto.WalkStatus = "Couldn't find the elevator"; return end
+        local now = os.clock()
+        local pos = hrp.Position
+        local d = flatDist(pos, target)
+
+        -- at the elevator: stand still, but stay switched on and come back if something moves you away
+        if d < (walk.arrived and 7 or 4) and math.abs(pos.Y - target.Y) < 10 then
+            walk.arrived, walk.wps, walk.lastPos, walk.goal = true, nil, nil, nil
+            Auto.WalkStatus = "At the elevator. Still on: turn it off to stop."
+            return
+        end
+        walk.arrived = false
+
+        -- stuck? (barely moved for a second) -> jump and plan again
+        if not walk.lastPos or now - walk.lastCheck >= 1 then
+            if walk.lastPos and (pos - walk.lastPos).Magnitude < 0.6 then
+                hum.Jump = true
+                walk.wps = nil
+                walk.nextPlan = 0
+            end
+            walk.lastPos, walk.lastCheck = pos, now
+        end
+
+        -- plan (or re-plan) a route: none yet, finished it, the elevator moved, or it is old
+        local stale = walk.wps == nil and not walk.fallback
+        if walk.wps and walk.idx > #walk.wps then stale = true end
+        if walk.plannedFor and (walk.plannedFor - target).Magnitude > 6 then stale = true end
+        if walk.fallback and now - walk.plannedAt > 3 then stale = true end
+        if walk.wps and now - walk.plannedAt > 5 then stale = true end
+        if stale and not walk.busy and now >= walk.nextPlan then planWalk(hrp, target) end
+
+        local wps = walk.wps
+        if wps then
+            local wp = wps[walk.idx]
+            while wp and flatDist(pos, wp.Position) < 2.5 do      -- reached this waypoint: on to the next
+                walk.idx += 1
+                wp = wps[walk.idx]
+                if wp and wp.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+            end
+            if wp then
+                walk.goal = wp.Position
+                Auto.WalkStatus = string.format("Walking to the elevator (%d studs left)", math.floor(d + 0.5))
+                return
+            end
+        end
+        -- waiting for a route, or no route exists: head straight for it
+        walk.goal = target
+        Auto.WalkStatus = string.format(walk.fallback and "No route found, walking straight to the elevator (%d studs left)" or "Finding a route (%d studs left)", math.floor(d + 0.5))
+    end
+
     -- ---------------------------------------------------------- MAIN LOOP
     local tmr = 0
     connect(RunService.RenderStepped, function(dt)
@@ -4976,6 +5114,7 @@ do
         if Auto.Ability.On then pcall(autoAbility) end
         if Auto.tick then pcall(Auto.tick, dt) end
         if Auto.PointCameraToElevator then pcall(stepPointCamToElevator) end
+        if Auto.WalkToElevator then pcall(stepWalk) elseif walk.active then pcall(stopWalk) end
         tmr = tmr + dt
         if tmr > 0.3 then tmr = 0; pcall(maintainWrap); pcall(maintainInspire) end
         if Auto.Default then pcall(stepDefault) else dflt.last = nil end
@@ -4990,6 +5129,9 @@ do
         Auto.Instant = false
         Auto.Inspire.Auto, Auto.Inspire.Instant = false, false
         Auto.PointCameraToElevator = false
+        Auto.WalkToElevator = false
+        pcall(stopWalk)
+        pcall(function() RunService:UnbindFromRenderStep(WALK_BIND) end)
         pcall(maintainWrap)
         pcall(maintainInspire)
         unhookSwim()
@@ -8545,6 +8687,7 @@ local GAME_COLORS = {
     { "Twisted Coal Satchel Flare Orange", 255, 120, 40 }, { "Twisted Coal Satchel Flare Yellow", 255, 225, 140 },
     { "Present Yellow", 255, 215, 0 }, { "Twisted Coal Red", 190, 40, 15 }, { "Twisted Coal Orange", 255, 120, 40 },
     { "Naughty Light Blue", 110, 190, 255 }, { "Naughty Light Blue 2", 150, 205, 255 },
+    { "Ambrosia Heart Yellow", 255, 209, 26 }, { "Ambrosia Heart Yellow 2", 225, 181, 23 },
     { "Default Green", 51, 117, 56 }, { "Default Lime", 0, 255, 0 }, { "Default Teal", 0, 158, 115 },
     { "Default Blue", 0, 114, 178 }, { "Default Light Blue", 37, 212, 247 }, { "Default Cyan", 36, 192, 206 },
     { "Default Red", 241, 48, 83 }, { "Default Magenta", 239, 0, 244 }, { "Default Pink", 239, 122, 187 },
@@ -10990,6 +11133,10 @@ Twisted's Kill Radius: triggers when any Twisted is within its own kill radius p
             { t = "text", text = "Continuously points your camera at the elevator (Workspace.Elevators.Elevator.Elevator). You hold W/Up to walk; the camera stays locked on the elevator for natural movement." },
             { t = "toggle", text = "Auto Point Camera To Elevator", get = function() return Auto.PointCameraToElevator end,
                 set = function(v) Auto.PointCameraToElevator = v; Auto.Status = v and "Auto Point Camera to Elevator on" or "Auto Point Camera to Elevator off" end },
+            { t = "text", text = "Walks your character to the elevator by itself, so you can go AFK. It finds a route around walls and jumps when it has to. It walks the same way a held movement key does (no key presses, and the game window doesn't need to be focused), so your real walking animation plays for everyone. It keeps going until you turn it off: reaching the elevator doesn't switch it off, and if you get pushed away it walks you back. It waits while you're on a machine." },
+            { t = "toggle", text = "Auto Walk To Elevator", get = function() return Auto.WalkToElevator end,
+                set = function(v) Auto.WalkToElevator = v; if not v then Auto.WalkStatus = "Off" end end },
+            { t = "readout", text = "Auto Walk To Elevator", get = function() return Auto.WalkStatus end },
         }
     end
     local secs = {
@@ -11168,7 +11315,7 @@ Features.world = {
 
 Features.automation = {
     serialize = function() return { Snap = Auto.Snap, TapRate = Auto.TapRate, InstantDelay = Auto.InstantDelay, Feedback = Auto.Feedback, InstantKinds = { default = Auto.InstantKinds.default, circle = Auto.InstantKinds.circle, treadmill = Auto.InstantKinds.treadmill }, SwimmyHide = Auto.SwimmyHide, SwimmyCoins = Auto.SwimmyCoins, SwimmyHideCoins = Auto.SwimmyHideCoins, SwimmyInstantCoins = Auto.SwimmyInstantCoins, SwimmyCoinEvery = Auto.SwimmyCoinEvery, SwimmyRapid = Auto.SwimmyRapid, SwimmyRapidRate = Auto.SwimmyRapidRate, InspireSpeed = Auto.Inspire.Speed, InspireDelay = Auto.Inspire.Delay,
-        PointCameraToElevator = Auto.PointCameraToElevator,
+        PointCameraToElevator = Auto.PointCameraToElevator, WalkToElevator = Auto.WalkToElevator,
         ChaseQuitMode = Auto.ChaseQuitMode, ChaseQuitStuds = Auto.ChaseQuitStuds, ChaseQuitExtra = Auto.ChaseQuitExtra, ChaseQuitOnlyChased = Auto.ChaseQuitOnlyChased, ChaseQuitLethals = Auto.ChaseQuitLethals,
         Revive = { Selected = Auto.Revive.SelectedName, Priority = Auto.Revive.Priority, Friends = Auto.Revive.Friends, Everyone = Auto.Revive.Everyone, Cooldown = Auto.Revive.Cooldown, MaxTries = Auto.Revive.MaxTries } } end,
     apply = function(data)               -- the auto skill check switches are saved by the "switches" entry
@@ -11183,6 +11330,7 @@ Features.automation = {
             if type(data[k]) == "boolean" then Auto[k] = data[k] end
         end
         if type(data.PointCameraToElevator) == "boolean" then Auto.PointCameraToElevator = data.PointCameraToElevator end
+        if type(data.WalkToElevator) == "boolean" then Auto.WalkToElevator = data.WalkToElevator end
         Auto.TapRate = math.clamp(tonumber(data.TapRate) or Auto.TapRate, 0, 20)
         Auto.InstantDelay = math.clamp(tonumber(data.InstantDelay) or Auto.InstantDelay, 0, 2)
         Auto.SwimmyRapidRate = math.clamp(tonumber(data.SwimmyRapidRate) or Auto.SwimmyRapidRate, 1, 30)
@@ -11505,6 +11653,34 @@ Features.autoitems = (function()
         if ok and fake then n -= 1 end
         return n > 0
     end
+    local function chasingMe(m)        -- is this Twisted itself chasing YOU right now? (Chasing flag on, not lost interest, and not after someone else; Dessa / Dioda use their Mode + Subject instead)
+        local function flag(n)
+            if m:GetAttribute(n) == true then return true end
+            local v = m:FindFirstChild(n)
+            return v ~= nil and v:IsA("BoolValue") and v.Value == true
+        end
+        local nm = m.Name:lower()
+        local hb = nm:find("dessa", 1, true) and "Dessa" or (nm:find("dioda", 1, true) and "Dioda") or nil
+        if hb then
+            local subj, mode = m:GetAttribute(hb .. "Subject"), m:GetAttribute(hb .. "Mode")
+            if type(subj) == "string" and type(mode) == "string" and (subj == LP.Name or subj == LP.DisplayName) then
+                local ml = mode:lower()
+                for _, w in ipairs({ "hunt", "stare", "crouch", "lung", "chas", "stalk" }) do
+                    if ml:find(w, 1, true) then return true end
+                end
+            end
+        end
+        if not flag("Chasing") or flag("LostInterest") then return false end
+        local cv = m:FindFirstChild("ChasingValue")
+        if cv and cv:IsA("StringValue") then
+            if cv.Value == "" then return true end
+            return cv.Value == LP.Name or cv.Value == LP.DisplayName
+        end
+        local v = cv and cv:IsA("ObjectValue") and cv.Value or nil
+        if not v then return true end      -- it doesn't say who it is after: trust the Chasing flag
+        local ch = LP.Character
+        return v == LP or v == ch or (ch ~= nil and v:IsDescendantOf(ch)) or v.Name == LP.Name
+    end
     local function scan(ch, hrp, Hs)
         local H = Hs or A.Heal
         local chased = chasedNow()
@@ -11521,7 +11697,7 @@ Features.autoitems = (function()
                 if m:IsA("Model") then
                     local base = norm(m.Name)
                     if base == "blott" then blot = m end
-                    if base ~= "squirm" and (chased or not H.OnlyChased) and not whyIgnored(m, base, ch, H) then      -- Squirm is timed instead (below)
+                    if base ~= "squirm" and (not H.OnlyChased or (chased and chasingMe(m))) and not whyIgnored(m, base, ch, H) then      -- Squirm is timed instead (below)
                         local r = rootOf(m)
                         if r then
                             local d = (r.Position - hrp.Position).Magnitude
@@ -11740,7 +11916,7 @@ Features.autoitems = (function()
                 end }
         end
         local heal_c = {
-            { t = "text", text = "Uses a healing item the moment a Twisted gets too close or you're inside its kill radius. It only works while a Twisted is chasing you, waits while you have the Spared buff (nothing can hurt you then), and waits a moment first so it can see whether the Twisted stays close. Distance In Studs uses one distance for every Twisted (being inside a Twisted's kill radius always counts too). Twisted's Kill Radius uses each Twisted's own kill radius plus the extra studs. Squirm is timed instead: it heals when his grab is almost out of time. Skipped: lethal Twisteds (Dessa and Dioda too), Connie, Blot himself (his hands still count), Glisten and Gourdy until they're enraged, Waxwell until he's attacking for Dessa, and Rodger, Razzle & Dazzle and Astro until they're awake." },
+            { t = "text", text = "Uses a healing item the moment a Twisted gets too close or you're inside its kill radius. It only works while a Twisted is chasing you, and then only counts the Twisteds that are chasing you (one that isn't after you is ignored, however close it is), waits while you have the Spared buff (nothing can hurt you then), and waits a moment first so it can see whether the Twisted stays close. Distance In Studs uses one distance for every Twisted (being inside a Twisted's kill radius always counts too). Twisted's Kill Radius uses each Twisted's own kill radius plus the extra studs. Squirm is timed instead: it heals when his grab is almost out of time. Skipped: lethal Twisteds (Dessa and Dioda too), Connie, Blot himself (his hands still count), Glisten and Gourdy until they're enraged, Waxwell until he's attacking for Dessa, and Rodger, Razzle & Dazzle and Astro until they're awake." },
             { t = "toggle", text = "Auto Heal When A Twisted Is Too Close", get = function() return H.On end,
                 set = function(v) A.setHeal(v); toast(v and "Auto Heal is on." or "Auto Heal is off.", "info") end },
             { t = "dropdown", text = "Heal Check", get = function() return H.Mode end, options = function() return MODES end, set = function(o) H.Mode = o; refreshPage() end },
@@ -11894,6 +12070,7 @@ Features.autoitems = (function()
     end
     return A
 end)()
+UI.hints["Auto Walk To Elevator"] = "Walks you to the elevator along a path (for going AFK) and keeps going until you turn it off. Walks like a held movement key, so your walk animation plays."
 UI.hints["Auto Use Items"] = "Uses every item in your inventory as fast as the delay allows. Good for Tape farming."
 UI.hints["Don't Teleport While Spared"] = "The Spared buff means nothing can hurt you until it runs out, so Teleport Safety waits."
 UI.hints["Auto Heal When A Twisted Is Too Close"] = "Uses a healing item when a Twisted that can hurt you gets too close, or you're inside its kill radius. Waits while you're Spared."
