@@ -8681,7 +8681,7 @@ local GAME_COLORS = {
     { "Twisted Coal Satchel Flare Orange", 255, 120, 40 }, { "Twisted Coal Satchel Flare Yellow", 255, 225, 140 },
     { "Present Yellow", 255, 215, 0 }, { "Twisted Coal Red", 190, 40, 15 }, { "Twisted Coal Orange", 255, 120, 40 },
     { "Naughty Light Blue", 110, 190, 255 }, { "Naughty Light Blue 2", 150, 205, 255 },
-    { "Ambrosia Heart Yellow", 255, 209, 26 }, { "Ambrosia Heart Yellow 2", 225, 181, 23 },
+    { "Ambrosia Heart Yellow", 255, 209, 26 }, { "Ambrosia Heart Yellow 2", 225, 181, 23 }, { "Generic Highlight White", 225, 225, 235 },
     { "Default Green", 51, 117, 56 }, { "Default Lime", 0, 255, 0 }, { "Default Teal", 0, 158, 115 },
     { "Default Blue", 0, 114, 178 }, { "Default Light Blue", 37, 212, 247 }, { "Default Cyan", 36, 192, 206 },
     { "Default Red", 241, 48, 83 }, { "Default Magenta", 239, 0, 244 }, { "Default Pink", 239, 122, 187 },
