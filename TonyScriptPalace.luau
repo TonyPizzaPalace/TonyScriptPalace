@@ -1050,7 +1050,7 @@ do
             if G.Apply ~= "Walk" and G.Apply ~= "Run" and G.Apply ~= "Both" then G.Apply = "Run" end
             if G.Type ~= "Percent" and G.Type ~= "Flat" then G.Type = "Percent" end
             G.Interval = math.clamp(tonumber(G.Interval) or 1, 0.1, 30)
-            G.MaxStacks = math.clamp(math.floor(tonumber(G.MaxStacks) or 7), 1, 1000)
+            G.MaxStacks = math.clamp(tonumber(G.MaxStacks) or 7, 1, 1000)
             G.Amount = math.clamp(tonumber(G.Amount) or 3, 0, 500)
             Speed.Blackout.Mode = "Off"      -- the fake blackout has no switch in the UI any more, so an old config must not leave it running
         end,
@@ -3985,11 +3985,21 @@ local Auto = {
     ChaseQuitOnlyChased = true,     -- only trigger while a Twisted is actively chasing you
     ChaseQuitLethals = false,       -- include lethal Twisteds in the check
     WalkToElevator = false,          -- Auto Walk To Elevator: walks you to the elevator along a path (for going AFK) and keeps doing it until you turn it off
-    Ability = { On = false, Custom = false, All = false, Spotted = false, Chasing = false, Heal = false, Hurt = false, NearPlayer = false, NearSpecific = false, NearFriends = false, NearNames = "", UseRange = true, Distance = 20, Status = "Off" },   -- Auto Ability. Custom = only when the chosen conditions are met (All = every one of them, otherwise any one)
+    Ability = { On = false, Mode = "Constant", All = false, Spotted = false, Chasing = false, Heal = false, Hurt = false, NearPlayer = false, NearSpecific = false, NearFriends = false, NearNames = "", UseRange = true, Distance = 20, Status = "Off",   -- Auto Ability. Mode: see Auto.MODE below. In the Conditional / Custom mode, All = every picked condition has to be true, otherwise any one
+        Toon = { Manual = "Brusha", Brusha = { Use = "All The Time", Inspire = "Auto Inspire" } } },   -- the Toon Specific modes' own settings. Manual = the Toon mode picked in Toon Specific (Manual)
     Aura = { Machine = false, Item = false, Present = false, Tree = false, Reach = 4, Status = "Off" },   -- proximity auras: press the nearest machine / item / present prompt for you the moment you are in reach
     Give = { On = false, Mode = "Nearest Player", Names = "", Message = "Toon:1", Distance = 22, OpenSlot = false, Status = "Off" },   -- Auto Give Presents
-    Inspire = { Auto = false, Instant = false, Speed = 3, Delay = 0 },   -- Brusha's paint minigame. Auto = swipe for you, Instant = skip it. Speed is in screen widths per second, Delay in seconds
+    Inspire = { Auto = false, Instant = false, Speed = 3, Delay = 0 },   -- Brusha's paint minigame. Auto = swipe for you, Instant = skip it. Speed is in screen widths per second, Delay in seconds. Auto / Instant are not switches you flip any more: Auto Ability's Brusha mode sets them (syncInspire)
     Status = "Idle",
+}
+-- Auto Ability modes. The two Toon Specific modes hand the decision to an entry of Auto.ToonModes (only Brusha has one so far). To add a Toon: add an entry here,
+-- give Auto.Ability.Toon a table of its settings, add its gate in autoAbility and its controls in toonControls (the Ability section of buildAutomationPage).
+Auto.MODE = { Constant = "Constant", Custom = "Conditional / Custom", ToonAuto = "Toon Specific (Auto)", ToonManual = "Toon Specific (Manual)" }
+Auto.AbilityModes = { Auto.MODE.Constant, Auto.MODE.Custom, Auto.MODE.ToonAuto, Auto.MODE.ToonManual }
+Auto.BRUSHA_USE = { "All The Time", "Only When Not Being Chased" }
+Auto.BRUSHA_INSPIRE = { "Instant Inspire", "Auto Inspire" }
+Auto.ToonModes = {
+    { id = "Brusha", name = "Brusha", match = function(names) for _, n in ipairs(names) do if n:find("brusha", 1, true) then return true end end; return false end },
 }
 do      -- who is near me (Auto Ability's near conditions and Auto Give Presents share this)
     local friendCache = {}
@@ -4078,6 +4088,32 @@ do      -- who is near me (Auto Ability's near conditions and Auto Give Presents
         end
         if A.NearFriends then picks += 1; if Auto.nearest(Auto.isFriend, range) then hits += 1 end end
         return picks, hits
+    end
+    function Auto.myToon()      -- the Toon I'm playing: its name as the game spells it (the first one found), and every name the character carries in lower case letters only. nil, {} when there is none
+        local ch = LP.Character
+        if not ch then return nil, {} end
+        local cfg = ch:FindFirstChild("Config")
+        local function val(n) local v = cfg and cfg:FindFirstChild(n); if v and v:IsA("ValueBase") then return v.Value end; return nil end
+        local raw = { val("ModuleName"), ch:GetAttribute("ModuleName"), val("CharacterName"), ch:GetAttribute("ToonName") }
+        local first, names = nil, {}
+        for i = 1, 4 do
+            local n = raw[i]
+            if type(n) == "string" and n ~= "" then
+                first = first or n
+                names[#names + 1] = (n:lower():gsub("[^%w]", ""))
+            end
+        end
+        return first, names
+    end
+    function Auto.activeToonMode()      -- the Toon entry the current Toon Specific mode is using right now, or nil (not in a Toon mode, no Toon detected, or the Toon has no special mode)
+        local A = Auto.Ability
+        if A.Mode == Auto.MODE.ToonManual then
+            for _, m in ipairs(Auto.ToonModes) do if m.id == A.Toon.Manual then return m end end
+        elseif A.Mode == Auto.MODE.ToonAuto then
+            local _, names = Auto.myToon()
+            for _, m in ipairs(Auto.ToonModes) do if m.match(names) then return m end end
+        end
+        return nil
     end
 end
 do
@@ -4618,10 +4654,19 @@ do
     local function autoAbility()
         local A = Auto.Ability
         local now = os.clock()
-        if A.Custom then chaseWatch(); if A.Heal then healWatch() end end         -- watched every frame, even on cooldown, so "just spotted" really means just now and not "the cooldown just ended mid-chase"
+        local custom = A.Mode == Auto.MODE.Custom
+        if custom then chaseWatch(); if A.Heal then healWatch() end end         -- watched every frame, even on cooldown, so "just spotted" really means just now and not "the cooldown just ended mid-chase"
         local ch = LP.Character
         if not (ch and ch.Parent == Workspace:FindFirstChild("InGamePlayers")) then A.Status = "Waiting for a round"; return end
         if ch:GetAttribute("HasToggleAbility") == true then A.Status = "Your ability is a toggle, so it is never used automatically"; return end
+        local tm                                                  -- Toon Specific modes: which Toon's rules apply (none = nothing is used)
+        if A.Mode == Auto.MODE.ToonAuto or A.Mode == Auto.MODE.ToonManual then
+            tm = Auto.activeToonMode()
+            if not tm then
+                A.Status = A.Mode == Auto.MODE.ToonAuto and ("No Toon specific options for " .. tostring(Auto.myToon() or "your Toon") .. ", so nothing is used") or "No Toon mode is picked"
+                return
+            end
+        end
         if not HP then HP = try(require, ReplicatedStorage.SharedUtils.HudPort) end
         local ab = HP and HP.get("Ability")
         if not ab then A.Status = "The ability button isn't ready yet"; return end
@@ -4631,7 +4676,7 @@ do
             A.Status = left > 0 and string.format("Cooldown, %.0fs left", left) or "Can't be used right now"
             return
         end
-        if A.Custom then
+        if custom then
             local w = chaseWatch()
             local picks, hits = 0, 0
             if A.Spotted then picks += 1; if now < w.spottedUntil then hits += 1 end end
@@ -4642,6 +4687,10 @@ do
             picks += np; hits += nh
             if picks == 0 then A.Status = "Ready, but no conditions are picked"; return end
             if not ((A.All and hits == picks) or (not A.All and hits > 0)) then A.Status = "Ready, waiting for the conditions"; return end
+        end
+        if tm and tm.id == "Brusha" and A.Toon.Brusha.Use == "Only When Not Being Chased" and chaseWatch().n > 0 then      -- Dessa never counts, same as everywhere else
+            A.Status = "Brusha: ready, waiting until nothing is chasing you"
+            return
         end
         local events = ReplicatedStorage:FindFirstChild("Events")
         local ev = events and events:FindFirstChild("AbilityEvent")
@@ -4965,6 +5014,28 @@ do
         end
     end
 
+    -- The Inspire modes have no switches of their own any more. They follow Auto Ability: while it is on and its Toon Specific mode is Brusha's,
+    -- the pick there (Instant Inspire or Auto Inspire) turns the matching engine flag on. In every other case both are off.
+    local function syncInspire()
+        local A, I = Auto.Ability, Auto.Inspire
+        local inst, auto = false, false
+        local tm = A.On and Auto.activeToonMode()
+        if tm and tm.id == "Brusha" then
+            local pick = A.Toon.Brusha.Inspire
+            inst, auto = pick == "Instant Inspire", pick == "Auto Inspire"
+        end
+        I.Instant, I.Auto = inst, auto
+    end
+    -- tells the page when the Toon I'm playing changes, so Toon Specific (Auto) can show that Toon's options
+    local lastToon = Auto.myToon()
+    local function watchToon()
+        local n = Auto.myToon()
+        if n ~= lastToon then
+            lastToon = n
+            if Auto.onToonChanged then pcall(Auto.onToonChanged, n) end
+        end
+    end
+
     -- ---------------------------------------------------------- AUTO WALK TO ELEVATOR
     -- Walks your character to the elevator by itself (for going AFK), along a PathfindingService route.
     -- It presses no keys and needs no window focus: every frame, AFTER the game's own controls have run, it calls Humanoid:Move(direction), which is exactly
@@ -5111,7 +5182,7 @@ do
         if Auto.tick then pcall(Auto.tick, dt) end
         if Auto.WalkToElevator then pcall(stepWalk) elseif walk.active then pcall(stopWalk) end
         tmr = tmr + dt
-        if tmr > 0.3 then tmr = 0; pcall(maintainWrap); pcall(maintainInspire) end
+        if tmr > 0.3 then tmr = 0; pcall(maintainWrap); pcall(watchToon); pcall(syncInspire); pcall(maintainInspire) end
         if Auto.Default then pcall(stepDefault) else dflt.last = nil end
         if Auto.Circle then pcall(stepCircle) else circ.last = nil end
         if Auto.Treadmill then pcall(stepTread, dt) end
@@ -8546,59 +8617,49 @@ local function Slider(parent, min, max, dec, init, cb, step, free)
         Size = UDim2.new(1, 16, 0, 26), ZIndex = 4 }, track)
     local boxHolder = New("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5),
         Size = UDim2.fromOffset(boxW, 24) }, f)
-    local box, valLbl
-    if aero or xp or dandy or n3 or free then
-        box = Input(boxHolder, "", "", nil, 14); box.TextXAlignment = AC
-    else
-        valLbl = New("TextLabel", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Font = T.F.semi, TextSize = 14,
-            TextColor3 = T.text, TextXAlignment = AR }, boxHolder)
-    end
+    local box = Input(boxHolder, "", "", nil, 14); box.TextXAlignment = AC       -- every style gets a box you can type a number into
     local obj, val = {}, init
     local fmt = "%." .. dec .. "f"
-    -- free mode: typed numbers are exact (up to 3 decimals) and may go past the slider's range, up to free.min / free.max
+    -- A number you type is taken exactly as typed: up to 6 decimals, no snapping to the step and no rounding to the decimals the slider shows (2.5 stays 2.5 on a
+    -- whole-number slider, 1.25 stays 1.25 on a slider that moves in halves). Only the slider's range limits it (free.min / free.max when a wider range is given).
+    -- Dragging and the - / + buttons still move in steps.
     local hmin = (type(free) == "table" and free.min) or min
     local hmax = (type(free) == "table" and free.max) or max
-    local rd = free and 3 or dec
+    local function exact(v) return math.floor(v * 1e6 + 0.5) / 1e6 end
+    local dragRd = free and 3 or dec
     local function render()
         local a = math.clamp((val - min) / (max - min), 0, 1)
         fill.Size = UDim2.fromScale(a, 1); knob.Position = UDim2.fromScale(a, 0.5)
         local s = string.format(fmt, val)
-        if free then s = string.format("%.3f", val):gsub("0+$", ""):gsub("%.$", "") end
-        if box then box.Text = s else valLbl.Text = s end
+        if math.abs((tonumber(s) or 0) - val) > 1e-7 then       -- the value has more digits than the slider normally shows: show the real number, never a rounded one
+            s = string.format("%.6f", val):gsub("0+$", ""):gsub("%.$", "")
+        end
+        box.Text = s
     end
     local function setFromX(x)
         local a = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
         local v = min + (max - min) * a
         if step then v = math.floor(v / step + 0.5) * step end
-        local m = 10 ^ rd
+        local m = 10 ^ dragRd
         v = math.floor(v * m + 0.5) / m
         if v ~= val then val = v; render(); ui((S.style == "n3ds" and (v <= min or v >= max)) and "edge" or "tick"); if cb then cb(val) end end
     end
     hit.InputBegan:Connect(function(i)
         if isPress(i) then setFromX(i.Position.X); activeDrag = function(p) setFromX(p.X) end end
     end)
-    if box then
-        box.FocusLost:Connect(function()
-            local n = tonumber(box.Text)
-            if n then
-                if free then
-                    local m = 10 ^ rd
-                    val = math.clamp(math.floor(n * m + 0.5) / m, hmin, hmax)      -- exactly what you typed, no snapping to the step
-                else
-                    if step then n = math.floor(n / step + 0.5) * step end
-                    val = math.clamp(n, min, max)
-                end
-                if cb then cb(val) end
-            end
-            render()
-        end)
-    end
+    box.FocusLost:Connect(function()
+        local n = tonumber(box.Text)
+        if n and n == n then
+            val = math.clamp(exact(n), hmin, hmax)      -- exactly what you typed: no snapping to the step, no rounding to the shown decimals
+            if cb then cb(val) end
+        end
+        render()
+    end)
     function obj.set(v) val = math.clamp(v, hmin, hmax); render() end
     if dandy then
         local inc = step or ((dec > 0) and 10 ^ -dec or 1)
         local function nudge(dir)
-            local m = 10 ^ rd
-            local v = math.clamp(math.floor((val + dir * inc) * m + 0.5) / m, hmin, hmax)
+            local v = math.clamp(exact(val + dir * inc), hmin, hmax)
             if v ~= val then val = v; render(); if cb then cb(val) end end
         end
         Button(f, "-", UDim2.fromOffset(26, 26), "orange", function() nudge(-1) end, { size = 22, radius = 6, pos = UDim2.new(0, 0, 0.5, -13) })
@@ -8607,8 +8668,7 @@ local function Slider(parent, min, max, dec, init, cb, step, free)
     if n3 then   -- - and + buttons (LINE_DEC / LINE_INC), with the "end of the line" sound when there is nowhere left to go
         local inc = step or ((dec > 0) and 10 ^ -dec or 1)
         local function nudge(dir)
-            local m = 10 ^ rd
-            local v = math.clamp(math.floor((val + dir * inc) * m + 0.5) / m, hmin, hmax)
+            local v = math.clamp(exact(val + dir * inc), hmin, hmax)
             if v ~= val then val = v; render(); ui(dir > 0 and "inc" or "dec"); if cb then cb(val) end else ui("edge") end
         end
         local function stepBtn(txt, dir, pos)
@@ -9220,7 +9280,12 @@ UI.hints = {
     ["Highlight Carried Presents"] = "Also outlines the present a Toon is carrying, in the color below.",
     ["Carried Present Color"] = "Color of the present a Toon is carrying. Green by default, like the Toons ESP.",
     ["Force Quit Machine When A Twisted Chases You"] = "Takes you off the machine the moment a Twisted (not Dessa) is chasing you, even mid skill check.",
-    ["Auto Ability"] = "Uses your ability for you, as soon as it's ready or only when the conditions you pick are met.",
+    ["Auto Ability"] = "Uses your ability for you. The Ability Mode below decides when.",
+    ["Ability Mode"] = "Constant: every time it's ready. Conditional / Custom: only when your conditions are met. Toon Specific (Auto): options for the Toon you're playing. Toon Specific (Manual): pick a Toon's options yourself.",
+    ["Toon Mode"] = "Which Toon exclusive mode to use. It applies whichever Toon you are playing.",
+    ["Detected Toon"] = "The Toon the game says you are playing right now.",
+    ["Brusha: Auto Ability"] = "All The Time uses her ability whenever it's ready. Only When Not Being Chased waits until no Twisted (not Dessa) is chasing you.",
+    ["Brusha: Inspire Mode"] = "What happens to the paint minigame. Instant Inspire skips it. Auto Inspire plays it out on screen but swipes for you.",
     ["When Immediately Spotted By A Twisted"] = "True for about a second after a Twisted (not Dessa) starts chasing you.",
     ["While A Twisted Is Chasing Me"] = "True for as long as a Twisted (not Dessa) is chasing you and hasn't lost interest.",
     ["Ctrllock"] = "Shift lock on Left Ctrl instead of Shift (Shift is sprint). Press Left Ctrl to lock and unlock the camera.",
@@ -9283,8 +9348,6 @@ UI.hints = {
     ["Continuous Coins Per Second"] = "Lower this if your progress stops going up.",
     ["Auto Run On Treadmill Machines"] = "Holds sprint for you while you work a treadmill.",
     ["Instant Calibration Success"] = "Skips the minigame with a perfect hit. Not subtle, but effective.",
-    ["Auto Inspire"] = "Brusha only. Swipes the paint minigame for you when you use your ability on a machine. The minigame still plays out on screen.",
-    ["Instant Inspire"] = "Brusha only. Skips the paint minigame completely and the machine is inspired the moment you use your ability. Wins over Auto Inspire.",
     ["Auto Inspire Swipe Speed"] = "How fast the automatic swipe moves. Higher fills the meter sooner. The game stops counting extra speed around 6.",
     ["Instant Inspire Delay (Seconds)"] = "How long it waits before finishing the minigame. A little delay looks less robotic.",
     ["Affect Default Machines"] = "Instant Calibration Success answers default (bar and marker) machines.",
@@ -9616,6 +9679,9 @@ end
 
 SP.onFlagUI = function(msg) toast(msg, "err") end
 Auto.onChaseQuit = function(msg) toast(msg, "info") end
+Auto.onToonChanged = function()        -- Toon Specific (Auto) shows the options of the Toon you are playing, so the page is redrawn when that changes
+    if alive and Auto.Ability.Mode == Auto.MODE.ToonAuto and UI.visible and UI.current == "automation" then pcall(refreshPage) end
+end
 
 --#endregion row-builders
 --#region libs
@@ -10591,13 +10657,8 @@ local function buildMovementPage()
         secs[#secs + 1] = { title = "Adjustment Step", controls = {
             { t = "dropdown", text = "Step", get = function() return Speed.Step end,
                 options = function() return { "Units", "Stars", "Half Stars" } end,
-                set = function(o)
-                    Speed.Step = o
-                    local st = STEP_SIZES[o] or 1
-                    for k, v in pairs(Speed.Add) do Speed.Add[k] = math.clamp(math.floor(v / st + 0.5) * st, -100, 100) end
-                    refreshPage()
-                end },
-            { t = "text", text = "Units change by 1, Stars by 2.5 (one star) and Half Stars by 1.25. Go negative if you want to slow down on purpose."},
+                set = function(o) Speed.Step = o; refreshPage() end },      -- only the dragging / + / - size changes: the numbers you already set are left exactly as they are
+            { t = "text", text = "Units change by 1, Stars by 2.5 (one star) and Half Stars by 1.25 when you drag or press + and -. Typing a number in the box takes any value, with no snapping. Go negative if you want to slow down on purpose."},
         } }
     end
     local tbl = additive and Speed.Add or Speed.Mul
@@ -11144,18 +11205,46 @@ Twisted's Kill Radius: triggers when any Twisted is within its own kill radius p
         { title = "Movement", controls = walkToElevatorControls() },
         { title = "Ability", controls = (function()
             local A = Auto.Ability
-            local I = Auto.Inspire
+            local MODE = Auto.MODE
+            local MODE_TEXT = {
+                [MODE.Constant] = "Constant: uses your ability every time it comes off cooldown, no questions asked.",
+                [MODE.Custom] = "Conditional / Custom: only uses your ability when the conditions you pick below are true.",
+                [MODE.ToonAuto] = "Toon Specific (Auto): finds out which Toon you are playing and shows that Toon's own options. Good for one config that is used on every Toon: a Toon with no special options is simply left alone.",
+                [MODE.ToonManual] = "Toon Specific (Manual): shows the Toon exclusive modes and lets you pick one yourself, whichever Toon you are playing right now.",
+            }
+            local function toonControls(ctl, tm)       -- the options of one Toon exclusive mode
+                if tm.id == "Brusha" then
+                    local Bz = A.Toon.Brusha
+                    ctl[#ctl + 1] = head("Brusha")
+                    ctl[#ctl + 1] = { t = "text", text = "Brusha's ability starts a painting minigame on the machine, where you swipe the mouse back and forth. Pick when her ability is used and how the minigame is handled. Both follow the Auto Ability switch above: nothing here happens while it is off." }
+                    ctl[#ctl + 1] = { t = "dropdown", text = "Brusha: Auto Ability", get = function() return Bz.Use end,
+                        options = function() return Auto.BRUSHA_USE end, set = function(o) Bz.Use = o end }
+                    ctl[#ctl + 1] = { t = "text", text = "All The Time uses it the moment it is ready. Only When Not Being Chased holds it back while a Twisted is chasing you (Twisted Dessa never counts) and uses it once you are in the clear." }
+                    ctl[#ctl + 1] = { t = "dropdown", text = "Brusha: Inspire Mode", get = function() return Bz.Inspire end,
+                        options = function() return Auto.BRUSHA_INSPIRE end, set = function(o) Bz.Inspire = o; refreshPage() end }
+                    if Bz.Inspire == "Instant Inspire" then
+                        ctl[#ctl + 1] = { t = "text", text = "Instant Inspire skips the minigame completely: the machine is inspired the moment you use your ability." }
+                        ctl[#ctl + 1] = { t = "slider", text = "Instant Inspire Delay (Seconds)", min = 0, max = 2, dec = 2, step = 0.05,
+                            get = function() return Auto.Inspire.Delay end, set = function(v) Auto.Inspire.Delay = v end }
+                    else
+                        ctl[#ctl + 1] = { t = "text", text = "Auto Inspire lets the minigame play out on screen, but swipes for you instead of your mouse." }
+                        ctl[#ctl + 1] = { t = "slider", text = "Auto Inspire Swipe Speed", min = 0.1, max = 6, dec = 2, step = 0.1,
+                            get = function() return Auto.Inspire.Speed end, set = function(v) Auto.Inspire.Speed = v end }
+                    end
+                end
+            end
             local ctl = {
                 head("Auto Ability"),
-                { t = "text", text = "Uses your ability for you, either as soon as it's off cooldown, or only when the conditions you pick are true. Twisted Dessa never counts toward a condition. Toggle abilities are never used automatically." },
+                { t = "text", text = "Uses your ability for you. Pick a mode below. Twisted Dessa never counts toward a condition. Toggle abilities are never used automatically." },
                 { t = "toggle", text = "Auto Ability", get = function() return A.On end,
                     set = function(v) A.On = v; A.Status = v and "On" or "Off" end },
-                { t = "dropdown", text = "Use It", get = function() return A.Custom and "Only When Conditions Are Met" or "As Soon As It's Ready" end,
-                    options = function() return { "As Soon As It's Ready", "Only When Conditions Are Met" } end,
-                    set = function(o) A.Custom = (o == "Only When Conditions Are Met"); refreshPage() end },
+                { t = "dropdown", text = "Ability Mode", get = function() return A.Mode end,
+                    options = function() return Auto.AbilityModes end,
+                    set = function(o) A.Mode = o; refreshPage() end },
+                { t = "text", text = MODE_TEXT[A.Mode] or "" },
                 { t = "text", text = "The press is sent straight to the server instead of through the game's ability button, so the game never shows its \"you can't use this right now\" message or plays its denied sound. If the server turns a press down, the readout below says why." },
             }
-            if A.Custom then
+            if A.Mode == MODE.Custom then
                 ctl[#ctl + 1] = { t = "dropdown", text = "Conditions Needed", get = function() return A.All and "All Of The Ones I Pick" or "Any One Of The Ones I Pick" end,
                     options = function() return { "Any One Of The Ones I Pick", "All Of The Ones I Pick" } end,
                     set = function(o) A.All = (o == "All Of The Ones I Pick"); refreshPage() end }
@@ -11201,17 +11290,25 @@ Twisted's Kill Radius: triggers when any Twisted is within its own kill radius p
                 ctl[#ctl + 1] = { t = "text", text = "For a Toon whose ability heals you. When A Twisted Is Too Close is true at the moment the Twisted check above says so, using its own settings: a Twisted too close or you're inside its kill radius, or Squirm's grab nearly out of time. It follows the Auto Heal settings (distance, only while chased, wait, Spared, Heal When) and works even if Auto Heal itself is off. While I'm Hurt is true whenever you're missing health. Pick both and set the conditions to All to heal only when you're hurt and in danger." }
                 ctl[#ctl + 1] = { t = "text", text = "Immediately spotted: the moment a Twisted starts chasing you (only stays true for about a second). While chasing: for as long as a Twisted is still chasing you and hasn't lost interest. If you pick nothing, it waits forever and never fires." }
             end
+            if A.Mode == MODE.ToonAuto then
+                ctl[#ctl + 1] = head("Toon Specific")
+                ctl[#ctl + 1] = { t = "readout", text = "Detected Toon", get = function() return Auto.myToon() or "None Detected Yet" end }
+                local tm = Auto.activeToonMode()
+                if tm then
+                    toonControls(ctl, tm)
+                else
+                    ctl[#ctl + 1] = { t = "text", text = "Your Toon has no special options (or none has been detected yet: it is picked up once you are in a round as your Toon), so nothing is used automatically in this mode. The options show up here by themselves when you play a Toon that has some. Right now only Brusha has any." }
+                end
+            elseif A.Mode == MODE.ToonManual then
+                ctl[#ctl + 1] = head("Toon Specific")
+                ctl[#ctl + 1] = { t = "dropdown", text = "Toon Mode", get = function() return A.Toon.Manual end,
+                    options = function() local o = {}; for _, m in ipairs(Auto.ToonModes) do o[#o + 1] = m.name end; return o end,
+                    set = function(o) A.Toon.Manual = o; refreshPage() end }
+                ctl[#ctl + 1] = { t = "readout", text = "Detected Toon", get = function() return Auto.myToon() or "None Detected Yet" end }
+                local tm = Auto.activeToonMode()
+                if tm then toonControls(ctl, tm) end
+            end
             ctl[#ctl + 1] = { t = "readout", text = "Auto Ability", get = function() return A.Status end }
-            ctl[#ctl + 1] = head("Brusha: Artistic Inspiration")
-            ctl[#ctl + 1] = { t = "text", text = "Only matters when you play Brusha. Her ability starts a painting minigame on the machine, where you swipe the mouse back and forth. Auto Inspire does the swiping for you, and the minigame still plays out on screen. Instant Inspire skips it completely and inspires the machine the moment you use your ability (it wins if both are on). Pair either one with Auto Ability and she paints every machine on her own." }
-            ctl[#ctl + 1] = { t = "toggle", text = "Auto Inspire", get = function() return I.Auto end,
-                set = function(v) I.Auto = v; Auto.Status = v and "Auto Inspire on" or "Auto Inspire off" end }
-            ctl[#ctl + 1] = { t = "toggle", text = "Instant Inspire", get = function() return I.Instant end,
-                set = function(v) I.Instant = v; Auto.Status = v and "Instant Inspire on" or "Instant Inspire off" end }
-            ctl[#ctl + 1] = { t = "slider", text = "Auto Inspire Swipe Speed", min = 0.5, max = 6, dec = 1, step = 0.5,
-                get = function() return I.Speed end, set = function(v) I.Speed = v end }
-            ctl[#ctl + 1] = { t = "slider", text = "Instant Inspire Delay (Seconds)", min = 0, max = 2, dec = 2, step = 0.05,
-                get = function() return I.Delay end, set = function(v) I.Delay = v end }
             return ctl
         end)() },
         { title = "Auras", controls = (function()
@@ -11330,7 +11427,7 @@ Features.automation = {
         Auto.TapRate = math.clamp(tonumber(data.TapRate) or Auto.TapRate, 0, 20)
         Auto.InstantDelay = math.clamp(tonumber(data.InstantDelay) or Auto.InstantDelay, 0, 2)
         Auto.SwimmyRapidRate = math.clamp(tonumber(data.SwimmyRapidRate) or Auto.SwimmyRapidRate, 1, 30)
-        Auto.Inspire.Speed = math.clamp(tonumber(data.InspireSpeed) or Auto.Inspire.Speed, 0.5, 6)
+        Auto.Inspire.Speed = math.clamp(tonumber(data.InspireSpeed) or Auto.Inspire.Speed, 0.1, 6)
         Auto.Inspire.Delay = math.clamp(tonumber(data.InspireDelay) or Auto.Inspire.Delay, 0, 2)
         if type(data.ChaseQuitMode) == "string" then Auto.ChaseQuitMode = data.ChaseQuitMode end
         if type(data.ChaseQuitStuds) == "number" then Auto.ChaseQuitStuds = math.clamp(data.ChaseQuitStuds, 3, 80) end
@@ -17766,7 +17863,7 @@ end)()
             c[1] = { t = "text", text = "No song selected."}
         else
             nameRow(c, song)
-            c[#c + 1] = { t = "slider", text = "Priority", min = -50, max = 50, dec = 0, get = function() return song.priority end, set = function(v) song.priority = math.floor(v); dirty() end }
+            c[#c + 1] = { t = "slider", text = "Priority", min = -50, max = 50, dec = 0, get = function() return song.priority end, set = function(v) song.priority = v; dirty() end }
             srcControls(c, song, "songs")
             c[#c + 1] = { t = "buttons", items = {
                 { label = "Reload", style = "blue", fn = function() Snd.resolve(song, true, "songs") end },
@@ -19247,14 +19344,15 @@ Features.switches = {
             ToonChatCustomTime = Fun.TChat.CustomTime, ToonChatByLength = Fun.TChat.ByLength, ToonChatTime = Fun.TChat.Time,
             HideDisplayNames = Fun.Names.HideDisplay, HideTitles = Fun.Names.HideTitle, HideUsernames = Fun.Names.HideUser, ToonNamesAboveHeads = Fun.Names.ToonUser,
             ToonChatColors = Fun.Names.ChatColor, ToonChatNames = Fun.Names.ChatName, DuplicatesBySkin = Fun.Names.DupSkin, DuplicatesByNumber = Fun.Names.DupNum,
-            AutoAbility = Auto.Ability.On, AutoAbilityCustom = Auto.Ability.Custom, AutoAbilityAll = Auto.Ability.All,
+            AutoAbility = Auto.Ability.On, AutoAbilityMode = Auto.Ability.Mode, AutoAbilityAll = Auto.Ability.All,
+            AutoAbilityToonManual = Auto.Ability.Toon.Manual, AutoAbilityBrushaUse = Auto.Ability.Toon.Brusha.Use, AutoAbilityBrushaInspire = Auto.Ability.Toon.Brusha.Inspire,
             AutoAbilitySpotted = Auto.Ability.Spotted, AutoAbilityChasing = Auto.Ability.Chasing, AutoAbilityHeal = Auto.Ability.Heal, AutoAbilityHurt = Auto.Ability.Hurt,
             AutoAbilityHealCheck = (function() local B = Features.autoitems.AbHeal; return { Mode = B.Mode, Studs = B.Studs, Extra = B.Extra, When = B.When, OnlyChased = B.OnlyChased, Delay = B.Delay, SkipSpared = B.SkipSpared, SquirmLeft = B.SquirmLeft, Connie = B.Connie, ConnieStuds = B.ConnieStuds, Always = B.Always, Never = B.Never, Lethals = B.Lethals } end)(),
             AutoAbilityNearPlayer = Auto.Ability.NearPlayer, AutoAbilityNearSpecific = Auto.Ability.NearSpecific, AutoAbilityNearFriends = Auto.Ability.NearFriends,
             AutoAbilityNearNames = Auto.Ability.NearNames, AutoAbilityUseRange = Auto.Ability.UseRange, AutoAbilityDistance = Auto.Ability.Distance,
             MachineAura = Auto.Aura.Machine, ItemAura = Auto.Aura.Item, PresentAura = Auto.Aura.Present, TreeAura = Auto.Aura.Tree, AuraReach = Auto.Aura.Reach,
             AutoGivePresents = Auto.Give.On, GiveMode = Auto.Give.Mode, GiveNames = Auto.Give.Names, GiveMessage = Auto.Give.Message, GiveDistance = Auto.Give.Distance, GiveOpenSlot = Auto.Give.OpenSlot,
-            AutoInspire = Auto.Inspire.Auto, InstantInspire = Auto.Inspire.Instant, AutoRevive = Auto.Revive.Auto,
+            AutoRevive = Auto.Revive.Auto,
             AntiAfk = Features.tele.AntiAfk, AutoTeleportElevator = Features.tele.AutoElevator, AutoTeleportFake = Features.tele.AutoFake,
             TeleportSafety = Features.tele.Safety.On,
             AutoUseItems = Features.autoitems.Use.On, AutoHeal = Features.autoitems.Heal.On, AutoEscapeSquirm = Features.autoitems.Escape.On,
@@ -19303,7 +19401,7 @@ Features.switches = {
             ToonChatColors = "ChatColor", ToonChatNames = "ChatName", DuplicatesBySkin = "DupSkin", DuplicatesByNumber = "DupNum" }) do
             if has(k) then Fun.Names.Set(key, d[k]) end
         end
-        for k, key in pairs({ AutoAbility = "On", AutoAbilityCustom = "Custom", AutoAbilityAll = "All", AutoAbilitySpotted = "Spotted", AutoAbilityChasing = "Chasing", AutoAbilityHeal = "Heal", AutoAbilityHurt = "Hurt" }) do
+        for k, key in pairs({ AutoAbility = "On", AutoAbilityAll = "All", AutoAbilitySpotted = "Spotted", AutoAbilityChasing = "Chasing", AutoAbilityHeal = "Heal", AutoAbilityHurt = "Hurt" }) do
             if has(k) then Auto.Ability[key] = d[k] end
         end
         for k, key in pairs({ AutoAbilityNearPlayer = "NearPlayer", AutoAbilityNearSpecific = "NearSpecific", AutoAbilityNearFriends = "NearFriends", AutoAbilityUseRange = "UseRange" }) do
@@ -19320,6 +19418,22 @@ Features.switches = {
             if type(s.Always) == "string" then B.Always = s.Always end
             if type(s.Never) == "string" then B.Never = s.Never end
         end
+        do      -- Auto Ability's mode. Configs from before the modes existed had a Custom switch and two Inspire switches: those turn into the matching mode and Brusha pick
+            local AB = Auto.Ability
+            if type(d.AutoAbilityMode) == "string" and table.find(Auto.AbilityModes, d.AutoAbilityMode) then
+                AB.Mode = d.AutoAbilityMode
+            elseif has("AutoAbilityCustom") then
+                AB.Mode = d.AutoAbilityCustom and Auto.MODE.Custom or Auto.MODE.Constant
+            end
+            if type(d.AutoAbilityToonManual) == "string" then
+                for _, m in ipairs(Auto.ToonModes) do if m.id == d.AutoAbilityToonManual then AB.Toon.Manual = m.id end end
+            end
+            if table.find(Auto.BRUSHA_USE, d.AutoAbilityBrushaUse) then AB.Toon.Brusha.Use = d.AutoAbilityBrushaUse end
+            if table.find(Auto.BRUSHA_INSPIRE, d.AutoAbilityBrushaInspire) then
+                AB.Toon.Brusha.Inspire = d.AutoAbilityBrushaInspire
+            elseif d.InstantInspire == true then AB.Toon.Brusha.Inspire = "Instant Inspire"
+            elseif d.AutoInspire == true then AB.Toon.Brusha.Inspire = "Auto Inspire" end
+        end
         if type(d.AutoAbilityNearNames) == "string" then Auto.Ability.NearNames = d.AutoAbilityNearNames end
         if type(d.AutoAbilityDistance) == "number" then Auto.Ability.Distance = math.clamp(d.AutoAbilityDistance, 5, 120) end
         for k, key in pairs({ MachineAura = "Machine", ItemAura = "Item", PresentAura = "Present", TreeAura = "Tree" }) do
@@ -19332,8 +19446,6 @@ Features.switches = {
         if type(d.GiveMessage) == "string" and (d.GiveMessage == "Random" or d.GiveMessage:match("^%a+:%d+$")) then Auto.Give.Message = d.GiveMessage end
         if type(d.GiveOpenSlot) == "boolean" then Auto.Give.OpenSlot = d.GiveOpenSlot end
         if type(d.GiveDistance) == "number" then Auto.Give.Distance = math.clamp(d.GiveDistance, 5, 24) end
-        if has("AutoInspire") then Auto.Inspire.Auto = d.AutoInspire end
-        if has("InstantInspire") then Auto.Inspire.Instant = d.InstantInspire end
         if has("AntiAfk") then Features.tele.setAntiAfk(d.AntiAfk) end
         if has("AutoTeleportElevator") then Features.tele.setAutoElevator(d.AutoTeleportElevator) end
         if has("AutoTeleportFake") then Features.tele.setAutoFake(d.AutoTeleportFake) end
