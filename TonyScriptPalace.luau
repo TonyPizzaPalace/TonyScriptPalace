@@ -3986,7 +3986,9 @@ local Auto = {
     ChaseQuitLethals = false,       -- include lethal Twisteds in the check
     WalkToElevator = false,          -- Auto Walk To Elevator: walks you to the elevator along a path (for going AFK) and keeps doing it until you turn it off
     Ability = { On = false, Mode = "Constant", All = false, Spotted = false, Chasing = false, Heal = false, Hurt = false, NearPlayer = false, NearSpecific = false, NearFriends = false, NearNames = "", UseRange = true, Distance = 20, Status = "Off",   -- Auto Ability. Mode: see Auto.MODE below. In the Conditional / Custom mode, All = every picked condition has to be true, otherwise any one
-        Toon = { Manual = "Brusha", Brusha = { Use = "All The Time", Inspire = "Auto Inspire" } } },   -- the Toon Specific modes' own settings. Manual = the Toon mode picked in Toon Specific (Manual)
+        Toon = { Manual = "Astro",
+            Astro = { Stamina = 25, Chased = false, Treadmill = "Restore Their Stamina When Low" },
+            Brusha = { Use = "All The Time", Inspire = "Auto Inspire" } } },   -- the Toon Specific modes' own settings. Manual = the Toon mode picked in Toon Specific (Manual)
     Aura = { Machine = false, Item = false, Present = false, Tree = false, Reach = 4, Status = "Off" },   -- proximity auras: press the nearest machine / item / present prompt for you the moment you are in reach
     Give = { On = false, Mode = "Nearest Player", Names = "", Message = "Toon:1", Distance = 22, OpenSlot = false, Status = "Off" },   -- Auto Give Presents
     Inspire = { Auto = false, Instant = false, Speed = 3, Delay = 0 },   -- Brusha's paint minigame. Auto = swipe for you, Instant = skip it. Speed is in screen widths per second, Delay in seconds. Auto / Instant are not switches you flip any more: Auto Ability's Brusha mode sets them (syncInspire)
@@ -3997,8 +3999,10 @@ local Auto = {
 Auto.MODE = { Constant = "Constant", Custom = "Conditional / Custom", ToonAuto = "Toon Specific (Auto)", ToonManual = "Toon Specific (Manual)" }
 Auto.AbilityModes = { Auto.MODE.Constant, Auto.MODE.Custom, Auto.MODE.ToonAuto, Auto.MODE.ToonManual }
 Auto.BRUSHA_USE = { "All The Time", "Only When Not Being Chased" }
-Auto.BRUSHA_INSPIRE = { "Instant Inspire", "Auto Inspire" }
-Auto.ToonModes = {
+Auto.BRUSHA_INSPIRE = { "Auto Inspire", "Instant Inspire" }
+Auto.ASTRO_TREADMILL = { "Ignore Them", "Restore Their Stamina When Low" }
+Auto.ToonModes = {      -- kept in alphabetical order, this is the order the Toon Mode dropdown shows
+    { id = "Astro", name = "Astro", match = function(names) for _, n in ipairs(names) do if n:find("astro", 1, true) then return true end end; return false end },
     { id = "Brusha", name = "Brusha", match = function(names) for _, n in ipairs(names) do if n:find("brusha", 1, true) then return true end end; return false end },
 }
 do      -- who is near me (Auto Ability's near conditions and Auto Give Presents share this)
@@ -4497,6 +4501,84 @@ do
         return watch
     end
 
+    -- ---------------------------------------------------------- ASTRO: who would Nap Time help?
+    -- Nap Time is a hold: the server channels it for HoldDuration (1s) and then restores the stamina of every living Toon inside the Nap radius, whoever they are and
+    -- whatever they are doing. The radius is the character attribute AstroNapRadius (it grows with Star Pillows). Stamina is Stats.CurrentStamina out of Stats.Stamina.
+    -- A Toon is "chased" when a Twisted (not Dessa) has it in its ChasingValue. A Toon is "on a treadmill" when its Decoding machine is a MovementTreadmill.
+    local astro = { t = 0, list = {}, inRange = 0, tread = 0, radius = 0 }
+    local function astroRadius(ch)
+        local r = ch:GetAttribute("AstroNapRadius")
+        if type(r) == "number" and r > 0 then return r end
+        local cfg = try(require, ReplicatedStorage.Modules.Gameplay.AstroConfig)      -- not published yet (not holding yet, no pillows): the base reach
+        local base = cfg and try(cfg.get, "BaseRadius")
+        return type(base) == "number" and base or 50
+    end
+    local function onTreadmillChar(c)            -- is this Toon working a treadmill machine (their slot of a duo machine counts)?
+        local dec = c:FindFirstChild("Decoding")
+        local m = dec and dec.Value
+        if typeof(m) ~= "Instance" then return false end
+        local ms = m:FindFirstChild("Stats")
+        local function mine(n)
+            local v = ms and ms:FindFirstChild(n)
+            local o = v and v.Value
+            return typeof(o) == "Instance" and (o == c or o.Name == c.Name)
+        end
+        local kind = m:GetAttribute("MinigameType")
+        if mine("ActivePlayer2") and not mine("ActivePlayer") then kind = m:GetAttribute("Prompt2MinigameType") or kind end
+        return kind == "MovementTreadmill"
+    end
+    local function chasedNames()                 -- the names of everyone a Twisted (not Dessa) is chasing right now
+        local set = {}
+        local cr, igp = Workspace:FindFirstChild("CurrentRoom"), Workspace:FindFirstChild("InGamePlayers")
+        for _, room in ipairs(cr and cr:GetChildren() or {}) do
+            local mons = room:FindFirstChild("Monsters")
+            for _, mo in ipairs(mons and mons:GetChildren() or {}) do
+                if mo:IsA("Model") and not isDessa(mo) and flagOn(mo, "Chasing") and not flagOn(mo, "LostInterest") then
+                    local cv = mo:FindFirstChild("ChasingValue")
+                    local o = cv and cv:IsA("ObjectValue") and cv.Value or nil
+                    while o and o ~= Workspace do
+                        if o:IsA("Player") or o.Parent == igp then set[o.Name] = true; break end
+                        o = o.Parent
+                    end
+                end
+            end
+        end
+        return set
+    end
+    function Auto.astroScan()       -- .list = the Toons in reach that Nap Time would help under the picked rules, .inRange = every other living Toon in reach, .tread = ones skipped for being on a treadmill
+        local now = os.clock()
+        if now - astro.t < 0.05 then return astro end
+        astro.t = now
+        local C = Auto.Ability.Toon.Astro
+        local list, inRange, tread = {}, 0, 0
+        local ch = LP.Character
+        local root = ch and ch.PrimaryPart
+        local igp = Workspace:FindFirstChild("InGamePlayers")
+        if root and igp then
+            local rad = astroRadius(ch)
+            astro.radius = rad
+            local chased = C.Chased and chasedNames() or nil
+            for _, o in ipairs(igp:GetChildren()) do
+                if o ~= ch and o:IsA("Model") then
+                    local hrp, hum = o:FindFirstChild("HumanoidRootPart"), o:FindFirstChildOfClass("Humanoid")
+                    if hrp and hum and hum.Health > 0 and (hrp.Position - root.Position).Magnitude <= rad then
+                        inRange += 1
+                        local st = o:FindFirstChild("Stats")
+                        local cur, mx = st and st:FindFirstChild("CurrentStamina"), st and st:FindFirstChild("Stamina")
+                        local cv, mv = cur and tonumber(cur.Value), mx and tonumber(mx.Value)
+                        if cv and mv and mv > 0 and cv / mv * 100 <= C.Stamina + 1e-9 then
+                            if C.Treadmill == "Ignore Them" and onTreadmillChar(o) then tread += 1
+                            elseif chased and not chased[o.Name] then      -- low, but not being chased
+                            else list[#list + 1] = o end
+                        end
+                    end
+                end
+            end
+        end
+        astro.list, astro.inRange, astro.tread = list, inRange, tread
+        return astro
+    end
+
     -- ---------------------------------------------------------- CHASE SAFETY HELPERS
     -- Borrowed logic from Auto Heal (Features.autoitems) for distance / kill radius checks
     local function norm(s)
@@ -4647,7 +4729,38 @@ do
     -- reply and, when it is {"CantUse", reason}, shows the red "can't use this" message and plays a sound. Here the reply only comes back to the script,
     -- so nothing is shown; the Auto Ability readout says what the server answered instead.
     local HP
-    local aa = { last = 0, busy = false }
+    local aa = { last = 0, busy = false, hold = nil }      -- hold = { t0, seen, sent } while an Astro Nap Time hold is running
+    -- Astro's Nap Time is a hold. The server runs the whole hold itself (HoldAbilityActive is true while it channels) and sets the pulse off after HoldDuration,
+    -- so starting it is one ordinary press. Letting go early is what the game's own button does: fire Events.SquirmAbilityCancel (every self hold ability shares it).
+    -- While it channels the same rules are checked again: when nobody who needed it is in reach any more the hold is let go of, so the cooldown isn't wasted.
+    local function astroHoldStep(A, ch, now)
+        local h = aa.hold
+        local active = ch:GetAttribute("HoldAbilityActive") == true
+        if active then h.seen = true end
+        if h.seen and not active then
+            aa.hold = nil
+            A.Status = ch:GetAttribute("HoldAbilityCancelled") == true and ("Astro: the game ended the hold" .. (ch:GetAttribute("HoldAbilityCancelReason") and (" (" .. tostring(ch:GetAttribute("HoldAbilityCancelReason")) .. ")") or "")) or "Astro: Nap Time went off"
+            return
+        end
+        if now - h.t0 > 8 or (h.sent and not h.seen and now - h.t0 > 1.5) then
+            aa.hold = nil
+            A.Status = "Astro: the hold never started"
+            return
+        end
+        if h.seen or h.sent then
+            local sc = Auto.astroScan()
+            if #sc.list == 0 then
+                aa.hold = nil
+                aa.last = now + 0.5                                         -- wait a little longer than usual before trying again
+                local ev = ReplicatedStorage:FindFirstChild("Events")
+                local cancel = ev and ev:FindFirstChild("SquirmAbilityCancel")
+                if cancel then pcall(cancel.FireServer, cancel) end
+                A.Status = "Astro: let go early, nobody who needed it is in reach any more"
+                return
+            end
+        end
+        A.Status = "Astro: holding Nap Time"
+    end
     -- the two Auto Heal conditions (for a Toon whose ability heals): Auto Heal's own trigger, and being hurt. They live in Features.autoitems, which is built later.
     local function healWatch() local fa = Features.autoitems; return (fa and fa.wouldAbilityHeal and fa.wouldAbilityHeal()) and true or false end
     local function hurtNow() local fa = Features.autoitems; return (fa and fa.isHurt and fa.isHurt()) and true or false end
@@ -4657,7 +4770,8 @@ do
         local custom = A.Mode == Auto.MODE.Custom
         if custom then chaseWatch(); if A.Heal then healWatch() end end         -- watched every frame, even on cooldown, so "just spotted" really means just now and not "the cooldown just ended mid-chase"
         local ch = LP.Character
-        if not (ch and ch.Parent == Workspace:FindFirstChild("InGamePlayers")) then A.Status = "Waiting for a round"; return end
+        if not (ch and ch.Parent == Workspace:FindFirstChild("InGamePlayers")) then aa.hold = nil; A.Status = "Waiting for a round"; return end
+        if aa.hold then astroHoldStep(A, ch, now); return end            -- a hold is running: watch it instead of starting anything
         if ch:GetAttribute("HasToggleAbility") == true then A.Status = "Your ability is a toggle, so it is never used automatically"; return end
         local tm                                                  -- Toon Specific modes: which Toon's rules apply (none = nothing is used)
         if A.Mode == Auto.MODE.ToonAuto or A.Mode == Auto.MODE.ToonManual then
@@ -4688,6 +4802,18 @@ do
             if picks == 0 then A.Status = "Ready, but no conditions are picked"; return end
             if not ((A.All and hits == picks) or (not A.All and hits > 0)) then A.Status = "Ready, waiting for the conditions"; return end
         end
+        if tm and tm.id == "Astro" then
+            local dec = ch:FindFirstChild("Decoding")
+            if dec and dec.Value ~= nil then A.Status = "Astro: ready, waiting until you leave the machine"; return end      -- the game won't start the hold while you extract
+            local info = Workspace:FindFirstChild("Info")
+            local fa = info and info:FindFirstChild("FloorActive")
+            if not (fa and fa.Value == true) then A.Status = "Astro: ready, waiting for the floor to start"; return end
+            local sc = Auto.astroScan()
+            if #sc.list == 0 then
+                A.Status = string.format("Astro: ready, waiting for someone in reach (%d studs) who needs it", math.floor(sc.radius + 0.5))
+                return
+            end
+        end
         if tm and tm.id == "Brusha" and A.Toon.Brusha.Use == "Only When Not Being Chased" and chaseWatch().n > 0 then      -- Dessa never counts, same as everywhere else
             A.Status = "Brusha: ready, waiting until nothing is chasing you"
             return
@@ -4697,11 +4823,17 @@ do
         local root = ch.PrimaryPart
         if not (ev and root) then A.Status = "Couldn't find the ability remote or your character"; return end
         aa.last, aa.busy = now, true
+        local isHold = tm ~= nil and tm.id == "Astro"
+        if isHold then aa.hold = { t0 = now, seen = false, sent = false } end
         task.spawn(function()         -- InvokeServer waits for the server's answer, so it runs on its own thread
-            local ok, reply = pcall(ev.InvokeServer, ev, ch, root.CFrame, false, nil)
+            local third = false
+            if isHold then third = nil end                                    -- the game's own hold start sends (character, cframe, nil, nil)
+            local ok, reply = pcall(ev.InvokeServer, ev, ch, root.CFrame, third, nil)
             aa.busy = false
-            if not ok then A.Status = "The press failed to send"
-            elseif type(reply) == "table" and reply[1] == "CantUse" then A.Status = "The server refused it: " .. tostring(reply[2])
+            if isHold and aa.hold then aa.hold.sent = true end
+            if not ok then aa.hold = nil; A.Status = "The press failed to send"
+            elseif type(reply) == "table" and reply[1] == "CantUse" then aa.hold = nil; A.Status = "The server refused it: " .. tostring(reply[2])
+            elseif isHold then A.Status = "Astro: holding Nap Time"
             else A.Status = "Used your ability" end
         end)
     end
@@ -9284,6 +9416,10 @@ UI.hints = {
     ["Ability Mode"] = "Constant: every time it's ready. Conditional / Custom: only when your conditions are met. Toon Specific (Auto): options for the Toon you're playing. Toon Specific (Manual): pick a Toon's options yourself.",
     ["Toon Mode"] = "Which Toon exclusive mode to use. It applies whichever Toon you are playing.",
     ["Detected Toon"] = "The Toon the game says you are playing right now.",
+    ["Astro: Low Stamina (%)"] = "Nap Time starts when someone in reach is at or below this percent of their max stamina. 0 means fully out.",
+    ["Astro: They Must Be Chased"] = "Only counts low stamina Toons that a Twisted (not Dessa) is chasing right now.",
+    ["Astro: Toons On Treadmills"] = "Ignore them completely, or count them like anyone else so Nap Time refills them when they run low.",
+    ["Astro: In Reach"] = "Live: how many Toons are inside your Nap radius and how many of them would be helped.",
     ["Brusha: Auto Ability"] = "All The Time uses her ability whenever it's ready. Only When Not Being Chased waits until no Twisted (not Dessa) is chasing you.",
     ["Brusha: Inspire Mode"] = "What happens to the paint minigame. Instant Inspire skips it. Auto Inspire plays it out on screen but swipes for you.",
     ["When Immediately Spotted By A Twisted"] = "True for about a second after a Twisted (not Dessa) starts chasing you.",
@@ -11213,7 +11349,24 @@ Twisted's Kill Radius: triggers when any Twisted is within its own kill radius p
                 [MODE.ToonManual] = "Toon Specific (Manual): shows the Toon exclusive modes and lets you pick one yourself, whichever Toon you are playing right now.",
             }
             local function toonControls(ctl, tm)       -- the options of one Toon exclusive mode
-                if tm.id == "Brusha" then
+                if tm.id == "Astro" then
+                    local Az = A.Toon.Astro
+                    ctl[#ctl + 1] = head("Astro")
+                    ctl[#ctl + 1] = { t = "text", text = "Astro's Nap Time is a hold: it channels for about a second, then fully restores the stamina of every Toon inside his Nap radius (it grows with the Star Pillows he carries). Auto Ability only starts it when at least one other Toon or Player in that radius needs it, and lets go of the hold early if nobody who needs it is left in reach before it goes off. Nothing here happens while Auto Ability is off." }
+                    ctl[#ctl + 1] = { t = "slider", text = "Astro: Low Stamina (%)", min = 0, max = 50, dec = 0, step = 1,
+                        get = function() return Az.Stamina end, set = function(v) Az.Stamina = v end }
+                    ctl[#ctl + 1] = { t = "text", text = "Someone counts as low on stamina when they are at or below this percent of their own max stamina. 0 means completely out of stamina. You can type any number, like 12.5." }
+                    ctl[#ctl + 1] = { t = "toggle", text = "Astro: They Must Be Chased", get = function() return Az.Chased end,
+                        set = function(v) Az.Chased = v end }
+                    ctl[#ctl + 1] = { t = "text", text = "Also needs the low stamina Toon to be chased by a Twisted right now. Twisted Dessa never counts." }
+                    ctl[#ctl + 1] = { t = "dropdown", text = "Astro: Toons On Treadmills", get = function() return Az.Treadmill end,
+                        options = function() return Auto.ASTRO_TREADMILL end, set = function(o) Az.Treadmill = o end }
+                    ctl[#ctl + 1] = { t = "text", text = "Ignore Them leaves anyone working a treadmill machine out of it completely. Restore Their Stamina When Low treats them like everyone else, so Nap Time refills a Toon that ran low on a treadmill." }
+                    ctl[#ctl + 1] = { t = "readout", text = "Astro: In Reach", get = function()
+                        local sc = Auto.astroScan()
+                        return string.format("%d in reach, %d would be helped%s", sc.inRange, #sc.list, sc.tread > 0 and (", " .. sc.tread .. " on treadmills ignored") or "")
+                    end }
+                elseif tm.id == "Brusha" then
                     local Bz = A.Toon.Brusha
                     ctl[#ctl + 1] = head("Brusha")
                     ctl[#ctl + 1] = { t = "text", text = "Brusha's ability starts a painting minigame on the machine, where you swipe the mouse back and forth. Pick when her ability is used and how the minigame is handled. Both follow the Auto Ability switch above: nothing here happens while it is off." }
@@ -19346,6 +19499,7 @@ Features.switches = {
             ToonChatColors = Fun.Names.ChatColor, ToonChatNames = Fun.Names.ChatName, DuplicatesBySkin = Fun.Names.DupSkin, DuplicatesByNumber = Fun.Names.DupNum,
             AutoAbility = Auto.Ability.On, AutoAbilityMode = Auto.Ability.Mode, AutoAbilityAll = Auto.Ability.All,
             AutoAbilityToonManual = Auto.Ability.Toon.Manual, AutoAbilityBrushaUse = Auto.Ability.Toon.Brusha.Use, AutoAbilityBrushaInspire = Auto.Ability.Toon.Brusha.Inspire,
+            AutoAbilityAstroStamina = Auto.Ability.Toon.Astro.Stamina, AutoAbilityAstroChased = Auto.Ability.Toon.Astro.Chased, AutoAbilityAstroTreadmill = Auto.Ability.Toon.Astro.Treadmill,
             AutoAbilitySpotted = Auto.Ability.Spotted, AutoAbilityChasing = Auto.Ability.Chasing, AutoAbilityHeal = Auto.Ability.Heal, AutoAbilityHurt = Auto.Ability.Hurt,
             AutoAbilityHealCheck = (function() local B = Features.autoitems.AbHeal; return { Mode = B.Mode, Studs = B.Studs, Extra = B.Extra, When = B.When, OnlyChased = B.OnlyChased, Delay = B.Delay, SkipSpared = B.SkipSpared, SquirmLeft = B.SquirmLeft, Connie = B.Connie, ConnieStuds = B.ConnieStuds, Always = B.Always, Never = B.Never, Lethals = B.Lethals } end)(),
             AutoAbilityNearPlayer = Auto.Ability.NearPlayer, AutoAbilityNearSpecific = Auto.Ability.NearSpecific, AutoAbilityNearFriends = Auto.Ability.NearFriends,
@@ -19427,6 +19581,12 @@ Features.switches = {
             end
             if type(d.AutoAbilityToonManual) == "string" then
                 for _, m in ipairs(Auto.ToonModes) do if m.id == d.AutoAbilityToonManual then AB.Toon.Manual = m.id end end
+            end
+            do
+                local Az = AB.Toon.Astro
+                if tonumber(d.AutoAbilityAstroStamina) then Az.Stamina = math.clamp(tonumber(d.AutoAbilityAstroStamina), 0, 50) end
+                if has("AutoAbilityAstroChased") then Az.Chased = d.AutoAbilityAstroChased == true end
+                if table.find(Auto.ASTRO_TREADMILL, d.AutoAbilityAstroTreadmill) then Az.Treadmill = d.AutoAbilityAstroTreadmill end
             end
             if table.find(Auto.BRUSHA_USE, d.AutoAbilityBrushaUse) then AB.Toon.Brusha.Use = d.AutoAbilityBrushaUse end
             if table.find(Auto.BRUSHA_INSPIRE, d.AutoAbilityBrushaInspire) then
