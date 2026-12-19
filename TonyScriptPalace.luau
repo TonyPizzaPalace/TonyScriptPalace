@@ -3309,6 +3309,111 @@ do
         local h = math.abs(r.Y) * sz.X + math.abs(u.Y) * sz.Y + math.abs(l.Y) * sz.Z
         return cf.Position.Y + h / 2
     end
+    local rampRP = RaycastParams.new()
+    rampRP.FilterType = Enum.RaycastFilterType.Include
+    -- Is this tilted part a ramp I could walk up from where I am? (its sloped surface, 8-55 degrees, passes within a step of my feet here or just ahead.)
+    -- Ramps are tilted, so they have no flat top, and the noclip used to treat them like slanted walls and switch them off: you walked into the ramp instead of up it.
+    local function ncRampWalkable(part, pos, aim, bottom)
+        local pts = { pos }
+        local am = math.sqrt(aim.X * aim.X + aim.Z * aim.Z)
+        if am > 0.1 then
+            pts[2] = Vector3.new(pos.X + aim.X / am * 2.5, pos.Y, pos.Z + aim.Z / am * 2.5)
+            pts[3] = Vector3.new(pos.X + aim.X / am * 5, pos.Y, pos.Z + aim.Z / am * 5)
+        end
+        local cfp, sz = part.CFrame, part.Size
+        local n, c, axis
+        if part:IsA("WedgePart") then
+            n, c = cfp:VectorToWorldSpace(Vector3.new(0, sz.Z, -sz.Y).Unit), cfp.Position      -- the slope passes through the wedge's middle
+        elseif part.ClassName == "Part" then
+            local axes = { cfp.RightVector, cfp.UpVector, cfp.LookVector }
+            local halves = { sz.X / 2, sz.Y / 2, sz.Z / 2 }
+            local bestUp = -2
+            for i = 1, 3 do
+                for _, sgn in ipairs({ 1, -1 }) do
+                    local v = axes[i] * sgn
+                    if v.Y > bestUp then bestUp, n, c, axis = v.Y, v, cfp.Position + v * halves[i], i end
+                end
+            end
+        end
+        if n then
+            if n.Y < 0.5 or n.Y > 0.996 then return false end          -- flat, a wall, or too steep to be a ramp
+            for _, p in ipairs(pts) do
+                local y = c.Y - (n.X * (p.X - c.X) + n.Z * (p.Z - c.Z)) / n.Y
+                local lp = cfp:PointToObjectSpace(Vector3.new(p.X, y, p.Z))
+                local okX = axis == 1 or math.abs(lp.X) <= sz.X / 2 + 3
+                local okY = axis == 2 or part:IsA("WedgePart") or math.abs(lp.Y) <= sz.Y / 2 + 1
+                local okZ = axis == 3 or math.abs(lp.Z) <= sz.Z / 2 + 3
+                if okX and okY and okZ and y >= bottom - 2.5 and y <= bottom + 3.5 then return true end
+            end
+            return false
+        end
+        if part.CanQuery then          -- meshes and unions: probe the surface itself
+            rampRP.FilterDescendantsInstances = { part }
+            for _, p in ipairs(pts) do
+                local hit = Workspace:Raycast(Vector3.new(p.X, bottom + 6, p.Z), Vector3.new(0, -12, 0), rampRP)
+                if hit and hit.Normal.Y >= 0.5 and hit.Normal.Y <= 0.996 and hit.Position.Y >= bottom - 2.5 and hit.Position.Y <= bottom + 3.5 then return true end
+            end
+        end
+        return false
+    end
+    -- DIAGNOSTICS. Stand against something you can't noclip through and run  getgenv().TSPNoclipWhy()  : it prints what is solid right around you and why the noclip
+    -- left it solid (unanchored, in a rig, a stairs folder, a step-height top, a big low slab, a ramp, CanQuery off and unseen...). Paste the output to the author.
+    nc.why = function()
+        local ch = LP.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        if not hrp then print("[noclip] no character"); return end
+        local cf, size = ch:GetBoundingBox()
+        local bottom = cf.Position.Y - size.Y / 2
+        local hum = ch:FindFirstChildOfClass("Humanoid")
+        local aim = (hum and hum.MoveDirection.Magnitude > 0.1) and hum.MoveDirection or hrp.CFrame.LookVector
+        local tracked, blind = nc.nl.parts, nc.nl.blind
+        local found, order = {}, {}
+        local function add(p) if p and not found[p] then found[p] = true; order[#order + 1] = p end end
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.FilterDescendantsInstances = { ch }
+        for _, h in ipairs({ 0.5, 2.5, 4.5 }) do
+            for i = 0, 11 do
+                local a = i * math.pi / 6
+                local hit = Workspace:Raycast(Vector3.new(cf.Position.X, bottom + h, cf.Position.Z), Vector3.new(math.cos(a), 0, math.sin(a)) * 7, rp)
+                if hit then add(hit.Instance) end
+            end
+        end
+        local inBlind = {}
+        for _, p in ipairs(blind) do
+            inBlind[p] = true
+            if p.Parent then
+                local lp, s = p.CFrame:PointToObjectSpace(cf.Position), p.Size
+                if math.abs(lp.X) <= s.X / 2 + 7 and math.abs(lp.Y) <= s.Y / 2 + 7 and math.abs(lp.Z) <= s.Z / 2 + 7 then add(p) end
+            end
+        end
+        print(string.format("[noclip] ---- %d parts around %s, feet y=%.1f ----", #order, tostring(cf.Position), bottom))
+        for _, p in ipairs(order) do
+            local why
+            if not p.CanCollide then
+                why = tracked[p] and "switched off by the noclip (fine)" or "CanCollide is false (not solid: the game made it so, or an earlier pass did)"
+            elseif not p.Anchored then why = "UNANCHORED: the noclip only handles anchored parts"
+            elseif ncInRig(p) then why = "inside a Model with a Humanoid (treated as a character)"
+            elseif ncInStairs(p) then why = "inside a 'Stairs' folder/model (kept solid on purpose)"
+            else
+                local topY = ncTopY(p)
+                local c, s = p.CFrame, p.Size
+                local r, u, l = c.RightVector, c.UpVector, c.LookVector
+                local ex = math.abs(r.X) * s.X + math.abs(u.X) * s.Y + math.abs(l.X) * s.Z
+                local ez = math.abs(r.Z) * s.X + math.abs(u.Z) * s.Y + math.abs(l.Z) * s.Z
+                if topY and topY >= bottom - 1.5 and topY <= bottom + 1.6 and not p:FindFirstAncestor("Walls") and math.max(ex, ez) <= 16 then
+                    why = string.format("step-height top (%.1f above my feet, footprint %.0fx%.0f): kept solid to walk on", topY - bottom, ex, ez)
+                elseif topY and topY <= bottom + 6 and ex >= 8 and ez >= 8 and (function() local ay, by_, cy = math.abs(r.Y), math.abs(u.Y), math.abs(l.Y); local fa, fb, ft; if ay >= by_ and ay >= cy then fa, fb, ft = s.Y, s.Z, s.X elseif by_ >= ay and by_ >= cy then fa, fb, ft = s.X, s.Z, s.Y else fa, fb, ft = s.X, s.Y, s.Z end; return fa >= 8 and fb >= 8 and (ft <= 3.5 or (fa >= 16 and fb >= 16)) end)() then
+                    why = string.format("big low slab (top %.1f above my feet, footprint %.0fx%.0f): kept solid as floor", topY - bottom, ex, ez)
+                elseif ncRampWalkable(p, cf.Position, aim, bottom) then why = "a ramp I can walk up from here: kept solid"
+                elseif not p.CanQuery and not inBlind[p] then why = "CanQuery is OFF and it is not in the blind-part list (not swept yet, or filtered)"
+                else why = "NOT excluded by any rule: it should be switched off when I am inside its box (tracked=" .. tostring(tracked[p] == true) .. ")" end
+            end
+            print(string.format("[noclip] %s | %s | cc=%s q=%s a=%s | size=(%.1f,%.1f,%.1f) | %s", p:GetFullName():gsub("^Workspace%.", ""), p.ClassName,
+                tostring(p.CanCollide), tostring(p.CanQuery), tostring(p.Anchored), p.Size.X, p.Size.Y, p.Size.Z, why))
+        end
+    end
+    (getgenv and getgenv() or _G).TSPNoclipWhy = function() local ok, e = pcall(nc.why); if not ok then warn("[noclip] diagnostics failed: " .. tostring(e)) end end
     local function ncNameKeep(part)
         local n, pn = part.Name:lower(), part.Parent and part.Parent.Name:lower() or ""
         for _, k in ipairs(NC_KEEP) do
@@ -3352,7 +3457,7 @@ do
     --   * the part directly under your feet is never switched off, so a floor that is part of a bigger piece does not drop you
     ------------------------------------------------------------------
     nc.legacy = false
-    nc.nl = { parts = {}, con = nil, STEP = 0.5, blind = {}, blindGen = 0 }      -- kept inside nc: the main chunk is out of local variable slots
+    nc.nl = { parts = {}, con = nil, STEP = 0.5, blind = {}, blindGen = 0, tilted = {} }      -- kept inside nc: the main chunk is out of local variable slots
     function nc.body()       -- the model you are actually moving: your Toon, or your Spectator Ghost once you are out (then Character sits outside the game, parentless)
         local ch = LP.Character
         if ch and ch.Parent then return ch end
@@ -3449,10 +3554,22 @@ do
                             -- This is the landing at the top of a staircase: while you are still on the steps its top is above your feet, and switching it
                             -- off would drop you through it when you got there. It is protected wherever it sits (Walls folders included); walls are thin
                             -- in one direction, so they never qualify.
-                            if not tread and topY <= bottom + 6 and ex >= 8 and ez >= 8 then tread = true end
+                            -- ex/ez above are the bounding box, which is large for a THIN WALL running at an angle (TheCenter is full of them): the real footprint must be big too,
+                            -- and it must be floor-like: thin (3.5 or less), or huge (16+ both ways). A chunky 8x8x5 spool or a shelf lying on its side is an object, not a floor
+                            local ay, by_, cy = math.abs(r.Y), math.abs(u.Y), math.abs(l.Y)
+                            local fa, fb, ft      -- the REAL footprint (ft = how thick it is): the two sizes along the flat top (the bounding box above is huge for a thin wall running at an angle)
+                            if ay >= by_ and ay >= cy then fa, fb, ft = s.Y, s.Z, s.X elseif by_ >= ay and by_ >= cy then fa, fb, ft = s.X, s.Z, s.Y else fa, fb, ft = s.X, s.Y, s.Z end
+                            if not tread and topY <= bottom + 6 and ex >= 8 and ez >= 8 and fa >= 8 and fb >= 8 and (ft <= 3.5 or (fa >= 16 and fb >= 16)) then tread = true end
+                        end
+                        local pcf = part.CFrame
+                        if not topY or math.max(math.abs(pcf.RightVector.Y), math.abs(pcf.UpVector.Y), math.abs(pcf.LookVector.Y)) < 0.9985 then       -- tilted at all (a steep ramp or a gentle one): a ramp I can walk up stays solid
+                            local hh = ch:FindFirstChildOfClass("Humanoid")
+                            local aimV = (hh and hh.MoveDirection.Magnitude > 0.1) and hh.MoveDirection or hrp.CFrame.LookVector
+                            if ncRampWalkable(part, cf.Position, aimV, bottom) then tread = true end
                         end
                         if not (tread or ncInStairs(part)) then
                             nl.parts[part] = true
+                            if not topY or math.max(math.abs(pcf.RightVector.Y), math.abs(pcf.UpVector.Y), math.abs(pcf.LookVector.Y)) < 0.9985 then nl.tilted[part] = true end
                             part.CanCollide = false
                         end
                     end
@@ -3491,15 +3608,20 @@ do
                 -- off the query stops returning it, which used to make this step think you had left it and switch it straight back on.
                 local margin = half + 2.5 + math.max(math.abs(lx), math.abs(lz))
                 local halfH = (top - bottom) / 2
+                local hh2 = ch:FindFirstChildOfClass("Humanoid")
+                local rampAim = (hh2 and hh2.MoveDirection.Magnitude > 0.1) and hh2.MoveDirection or hrp.CFrame.LookVector
                 for part in pairs(nl.parts) do
-                    if part.Parent == nil then nl.parts[part] = nil
+                    if part.Parent == nil then nl.parts[part] = nil; nl.tilted[part] = nil
+                    elseif nl.tilted[part] and ncRampWalkable(part, cf.Position, rampAim, bottom) then
+                        -- it was switched off when I touched it from a spot where it was not a ramp I could walk up (the side, the top...); now it is: solid again
+                        nl.parts[part] = nil; nl.tilted[part] = nil; part.CanCollide = true
                     else
                         local lp = part.CFrame:PointToObjectSpace(cf.Position)
                         local s = part.Size
                         if math.abs(lp.X) <= s.X / 2 + margin and math.abs(lp.Y) <= s.Y / 2 + margin + halfH and math.abs(lp.Z) <= s.Z / 2 + margin then
                             if part.CanCollide then part.CanCollide = false end
                         else
-                            nl.parts[part] = nil; part.CanCollide = true
+                            nl.parts[part] = nil; nl.tilted[part] = nil; part.CanCollide = true
                         end
                     end
                 end
