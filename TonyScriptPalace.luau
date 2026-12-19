@@ -3352,7 +3352,7 @@ do
     --   * the part directly under your feet is never switched off, so a floor that is part of a bigger piece does not drop you
     ------------------------------------------------------------------
     nc.legacy = false
-    nc.nl = { parts = {}, con = nil, STEP = 0.5 }      -- kept inside nc: the main chunk is out of local variable slots
+    nc.nl = { parts = {}, con = nil, STEP = 0.5, blind = {}, blindGen = 0 }      -- kept inside nc: the main chunk is out of local variable slots
     function nc.body()       -- the model you are actually moving: your Toon, or your Spectator Ghost once you are out (then Character sits outside the game, parentless)
         local ch = LP.Character
         if ch and ch.Parent then return ch end
@@ -3363,6 +3363,7 @@ do
     end
     function nc.localStop()
         local nl = nc.nl
+        nl.blindGen = (nl.blindGen or 0) + 1        -- stops the sweep for parts the queries can't see (see localStart)
         if nl.con then pcall(function() nl.con:Disconnect() end); nl.con = nil end
         if nl.pre then pcall(function() nl.pre:Disconnect() end); nl.pre = nil end
         for part, was in pairs(nl.parts) do
@@ -3373,6 +3374,31 @@ do
     function nc.localStart()
         nc.localStop()
         local nl, NL_STEP = nc.nl, nc.nl.STEP
+        -- Some solid parts have CanQuery switched off (columns, the giant doors of Labs' fake elevator, some wall pieces). Box queries and raycasts never
+        -- return those, so the region and the probes below can't see them, and they stay solid. A slow sweep of the room and the elevator collects them,
+        -- and the loop checks them by plain geometry (nl.blind) instead.
+        local blindGen = (nl.blindGen or 0) + 1
+        nl.blindGen = blindGen
+        task.spawn(function()
+            while alive and nl.blindGen == blindGen do
+                local list, n = {}, 0
+                for _, root in ipairs({ Workspace:FindFirstChild("CurrentRoom"), Workspace:FindFirstChild("Elevators") }) do
+                    if root then
+                        for _, d in ipairs(root:GetDescendants()) do
+                            if d:IsA("BasePart") and d.Anchored and d.CanCollide and not d.CanQuery and not ncInStairs(d) and not ncInRig(d) then list[#list + 1] = d end
+                            n += 1
+                            if n % 2500 == 0 then task.wait() end
+                        end
+                    end
+                end
+                if nl.blindGen ~= blindGen then return end
+                nl.blind = list
+                for _ = 1, 15 do
+                    task.wait(0.1)
+                    if nl.blindGen ~= blindGen then return end
+                end
+            end
+        end)
         local op = OverlapParams.new()
         op.FilterType = Enum.RaycastFilterType.Exclude
         op.MaxParts = 300
@@ -3444,6 +3470,20 @@ do
                     for _, hgt in ipairs({ 0.8, 2.2, 4 }) do
                         local pr = Workspace:Raycast(Vector3.new(cf.Position.X, bottom + hgt, cf.Position.Z), d * (half + 2.5), rp)
                         if pr then pcall(consider, pr.Instance) end
+                    end
+                end
+                -- the parts the queries can't see: when your body is inside one's box (grown by a margin), the same rules as above decide
+                do
+                    local m = half + 1.5 + math.max(math.abs(lx), math.abs(lz))
+                    local halfH0 = (top - bottom) / 2
+                    for _, part in ipairs(nl.blind) do
+                        if part.Parent and part.CanCollide and nl.parts[part] == nil then
+                            local lp = part.CFrame:PointToObjectSpace(cf.Position)
+                            local s = part.Size
+                            if math.abs(lp.X) <= s.X / 2 + m and math.abs(lp.Y) <= s.Y / 2 + m + halfH0 and math.abs(lp.Z) <= s.Z / 2 + m then
+                                if not pcall(consider, part) then nl.errors = (nl.errors or 0) + 1 end
+                            end
+                        end
                     end
                 end
                 -- 2) keep them off while you are near them (the game turning collision back on is undone), and give back the ones you have left behind.
