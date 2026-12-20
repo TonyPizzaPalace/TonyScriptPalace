@@ -3511,6 +3511,10 @@ do
         rp.FilterType = Enum.RaycastFilterType.Exclude
         rp.RespectCanCollide = true
         rp.IgnoreWater = true
+        local walkRP = RaycastParams.new()          -- sees ONLY the parts this noclip switched off (CanCollide ignored): to give back a step it wrongly removed
+        walkRP.FilterType = Enum.RaycastFilterType.Include
+        walkRP.IgnoreWater = true
+        walkRP.RespectCanCollide = false
         nl.con = RunService.Stepped:Connect(function()      -- before the physics step, so a part is off before you can hit it
             if not alive then return end
             local ch = nc.body()
@@ -3531,12 +3535,47 @@ do
                 -- what is holding you up: never switch that one off
                 local hit = Workspace:Raycast(Vector3.new(cf.Position.X, bottom + 1, cf.Position.Z), Vector3.new(0, -5, 0), rp)
                 local support = hit and hit.Instance
+                -- WALKABLE GROUND: whatever could hold you up over the next few studs (stair treads, landings, ledges up to a step high) is never switched off,
+                -- whatever its size or shape. The tread rules below only protect parts up to 16 studs wide, so a wide, shallow tread was removed ahead of you and
+                -- you fell through the stairs. A tread this already switched off is given back as soon as it is under or just ahead of your feet.
+                local walk = {}
+                do
+                    local wdirs = {}
+                    local v2 = Vector3.new(vel.X, 0, vel.Z)
+                    if v2.Magnitude > 1 then wdirs[#wdirs + 1] = v2.Unit end
+                    local hm = ch:FindFirstChildOfClass("Humanoid")
+                    if hm and hm.MoveDirection.Magnitude > 0.1 then wdirs[#wdirs + 1] = hm.MoveDirection.Unit end
+                    local pts = { cf.Position }
+                    for _, d in ipairs(wdirs) do
+                        local side = Vector3.new(-d.Z, 0, d.X) * (half * 0.8)
+                        for _, k in ipairs({ 1.5, 3, 4.5 }) do
+                            local c0 = cf.Position + d * k
+                            pts[#pts + 1] = c0; pts[#pts + 1] = c0 + side; pts[#pts + 1] = c0 - side
+                        end
+                    end
+                    local tracked = {}
+                    for part in pairs(nl.parts) do if part.Parent then tracked[#tracked + 1] = part end end
+                    if #tracked > 0 then walkRP.FilterDescendantsInstances = tracked end
+                    for _, pt in ipairs(pts) do
+                        local o = Vector3.new(pt.X, bottom + 1.9, pt.Z)
+                        local h1 = Workspace:Raycast(o, Vector3.new(0, -5, 0), rp)
+                        if h1 and h1.Normal.Y > 0.5 then walk[h1.Instance] = true end
+                        if #tracked > 0 then
+                            local h2 = Workspace:Raycast(o, Vector3.new(0, -5, 0), walkRP)
+                            if h2 and h2.Normal.Y > 0.5 then
+                                local ph = h2.Instance
+                                walk[ph] = true
+                                if nl.parts[ph] then nl.parts[ph] = nil; nl.tilted[ph] = nil; ph.CanCollide = true end
+                            end
+                        end
+                    end
+                end
                 -- 1) switch off what is around your body
                 local y0 = bottom + NL_STEP
                 local y1 = math.max(top, y0 + 1.5) + 0.5
                 local rsz = Vector3.new(half * 2 + 2 + math.abs(lx), y1 - y0, half * 2 + 2 + math.abs(lz))
                 local function consider(part)
-                    if part ~= support and part.Anchored and part.CanCollide and nl.parts[part] == nil and not part:IsA("Terrain") and not ncInRig(part) then
+                    if part ~= support and not walk[part] and part.Anchored and part.CanCollide and nl.parts[part] == nil and not part:IsA("Terrain") and not ncInRig(part) then
                         -- stair treads and low ledges (a flat top up to 1.6 studs above your feet, a footprint of 16 studs or less, not part of a Walls
                         -- folder and not one of the game's own NoClip / InvisBlock style colliders) and big floor slabs (see below) stay solid, so going up stairs never loses the ground
                         -- under you for a frame; wall bases, long strips and props such as trash cans (a NoClip part 2.6 studs tall) do not
