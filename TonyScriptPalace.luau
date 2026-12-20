@@ -4188,22 +4188,39 @@ local Auto = {
     WalkToElevator = false,          -- Auto Walk To Elevator: walks you to the elevator along a path (for going AFK) and keeps doing it until you turn it off
     Ability = { On = false, Mode = "Constant", All = false, Spotted = false, Chasing = false, Heal = false, Hurt = false, NearPlayer = false, NearSpecific = false, NearFriends = false, NearNames = "", UseRange = true, Distance = 20, Status = "Off",   -- Auto Ability. Mode: see Auto.MODE below. In the Conditional / Custom mode, All = every picked condition has to be true, otherwise any one
         Toon = { Manual = "Astro",
-            Astro = { Stamina = 25, Chased = false, Treadmill = "Restore Their Stamina When Low" },
+            Astro = { Stamina = 25, Chased = false, Treadmill = "Restore Their Stamina When Low", Health = "Ignore Their Health", Speed = "Doesn't Matter", Combine = "Both Must Be True" },
+            Blot = { Tapes = false, TapeAmount = 30, LOS = "Doesn't Matter", Chase = "Chasing Me Or Someone Else", Stealth = "Doesn't Matter", Health = "Ignore Their Health",
+                StamOn = false, Stamina = 25, Speed = "Doesn't Matter", Combine = "Both Must Be True",
+                Close = false, CloseMode = "Twisted's Kill Radius", CloseStuds = 25, CloseExtra = 7, CloseHealth = "Any Health", Limit = false, LimitAmount = 3 },
+            Bobette = { Mode = "Twisted's Kill Radius", Studs = 25, Extra = 7, Health = "Any Health" },
             Brusha = { Use = "All The Time", Inspire = "Auto Inspire" } } },   -- the Toon Specific modes' own settings. Manual = the Toon mode picked in Toon Specific (Manual)
     Aura = { Machine = false, Item = false, Present = false, Tree = false, Reach = 4, Status = "Off" },   -- proximity auras: press the nearest machine / item / present prompt for you the moment you are in reach
     Give = { On = false, Mode = "Nearest Player", Names = "", Message = "Toon:1", Distance = 22, OpenSlot = false, Status = "Off" },   -- Auto Give Presents
     Inspire = { Auto = false, Instant = false, Speed = 3, Delay = 0 },   -- Brusha's paint minigame. Auto = swipe for you, Instant = skip it. Speed is in screen widths per second, Delay in seconds. Auto / Instant are not switches you flip any more: Auto Ability's Brusha mode sets them (syncInspire)
     Status = "Idle",
 }
--- Auto Ability modes. The two Toon Specific modes hand the decision to an entry of Auto.ToonModes (only Brusha has one so far). To add a Toon: add an entry here,
+-- Auto Ability modes. The two Toon Specific modes hand the decision to an entry of Auto.ToonModes (Astro, Blot, Bobette and Brusha have one so far). To add a Toon: add an entry here,
 -- give Auto.Ability.Toon a table of its settings, add its gate in autoAbility and its controls in toonControls (the Ability section of buildAutomationPage).
 Auto.MODE = { Constant = "Constant", Custom = "Conditional / Custom", ToonAuto = "Toon Specific (Auto)", ToonManual = "Toon Specific (Manual)" }
 Auto.AbilityModes = { Auto.MODE.Constant, Auto.MODE.Custom, Auto.MODE.ToonAuto, Auto.MODE.ToonManual }
 Auto.BRUSHA_USE = { "All The Time", "Only When Not Being Chased" }
 Auto.BRUSHA_INSPIRE = { "Auto Inspire", "Instant Inspire" }
-Auto.ASTRO_TREADMILL = { "Ignore Them", "Restore Their Stamina When Low" }
+Auto.ASTRO_TREADMILL = { "Ignore Them", "Restore Their Stamina When Low", "Only Restore Those On Treadmills" }
+-- Shared by Astro and Blot: how a person's health, speed and stamina count
+Auto.HEALTH_RULE = { "Ignore Their Health", "They Must Be Hurt", "They Must Be On One Heart" }
+Auto.SPEED_RULE = { "Doesn't Matter", "Humanoid Speed Is Lower", "WalkSpeed x SpeedModifier Is Lower", "Either One Is Lower" }       -- lower than the fastest Twisted that is chasing them
+Auto.COMBINE_RULE = { "Both Must Be True", "Low Stamina Has Priority" }                                                           -- Both = low stamina AND slower. Priority = low stamina alone is enough, otherwise the speed check decides
+-- Blot Jr.
+Auto.BLOT_LOS = { "Doesn't Matter", "In A Twisted's Line Of Sight", "In Line Of Sight Or Instant Radius" }
+Auto.BLOT_CHASE = { "Chasing Me", "Chasing Someone Else", "Chasing Me Or Someone Else", "Don't Use For Chases" }
+Auto.BLOT_STEALTH = { "Doesn't Matter", "Lower Than Mine", "Equal Or Lower Than Mine" }
+Auto.BLOT_CLOSE = { "Distance In Studs", "Twisted's Kill Radius" }
+Auto.BLOT_CLOSE_HEALTH = { "Any Health", "Only On One Heart" }
+Auto.BlotState = { used = 0, floor = nil, active = false }          -- uses this floor (not saved)
 Auto.ToonModes = {      -- kept in alphabetical order, this is the order the Toon Mode dropdown shows
     { id = "Astro", name = "Astro", match = function(names) for _, n in ipairs(names) do if n:find("astro", 1, true) then return true end end; return false end },
+    { id = "Blot", name = "Blot", match = function(names) for _, n in ipairs(names) do if n:find("blot", 1, true) then return true end end; return false end },
+    { id = "Bobette", name = "Bobette", match = function(names) for _, n in ipairs(names) do if n:find("bobette", 1, true) then return true end end; return false end },
     { id = "Brusha", name = "Brusha", match = function(names) for _, n in ipairs(names) do if n:find("brusha", 1, true) then return true end end; return false end },
 }
 do      -- who is near me (Auto Ability's near conditions and Auto Give Presents share this)
@@ -4728,55 +4745,140 @@ do
         if mine("ActivePlayer2") and not mine("ActivePlayer") then kind = m:GetAttribute("Prompt2MinigameType") or kind end
         return kind == "MovementTreadmill"
     end
-    local function chasedNames()                 -- the names of everyone a Twisted (not Dessa) is chasing right now
-        local set = {}
+    -- ---------------------------------------------------------- SHARED BY ASTRO AND BLOT JR.: who is chased by what, and a person's numbers
+    -- Auto.chaseMap(): .by[name] = the Twisteds (not Dessa) chasing that person, .mine = the ones chasing me. A Twisted that doesn't say who it is after counts as
+    -- chasing me while the game's ChaseCount on my player is above 0, same as chaseWatch.
+    Auto.cmap = { t = -1, by = {}, mine = {} }
+    Auto.cmapB = { t = -1, by = {}, mine = {} }       -- Blot Jr.'s own copy: it leaves Dioda out as well
+    function Auto.chaseMap(noDioda)
+        local cache = noDioda and Auto.cmapB or Auto.cmap
+        local now = os.clock()
+        if now - cache.t < 0.05 then return cache end
+        cache.t = now
+        local by, mine = {}, {}
         local cr, igp = Workspace:FindFirstChild("CurrentRoom"), Workspace:FindFirstChild("InGamePlayers")
+        local meChased = (tonumber(LP:GetAttribute("ChaseCount")) or 0) > 0
         for _, room in ipairs(cr and cr:GetChildren() or {}) do
             local mons = room:FindFirstChild("Monsters")
             for _, mo in ipairs(mons and mons:GetChildren() or {}) do
-                if mo:IsA("Model") and not isDessa(mo) and flagOn(mo, "Chasing") and not flagOn(mo, "LostInterest") then
+                if mo:IsA("Model") and not isDessa(mo) and not (noDioda and mo.Name:lower():find("dioda", 1, true)) and flagOn(mo, "Chasing") and not flagOn(mo, "LostInterest") then
+                    local who
                     local cv = mo:FindFirstChild("ChasingValue")
-                    local o = cv and cv:IsA("ObjectValue") and cv.Value or nil
-                    while o and o ~= Workspace do
-                        if o:IsA("Player") or o.Parent == igp then set[o.Name] = true; break end
-                        o = o.Parent
+                    if cv and cv:IsA("StringValue") then
+                        who = cv.Value ~= "" and cv.Value or nil
+                    elseif cv and cv:IsA("ObjectValue") then
+                        local o = cv.Value
+                        while o and o ~= Workspace do
+                            if o:IsA("Player") or o.Parent == igp then who = o.Name; break end
+                            o = o.Parent
+                        end
+                    end
+                    if who == nil then
+                        if meChased then mine[#mine + 1] = mo end
+                    elseif who == LP.Name or who == LP.DisplayName then
+                        mine[#mine + 1] = mo
+                    else
+                        local l = by[who]
+                        if not l then l = {}; by[who] = l end
+                        l[#l + 1] = mo
                     end
                 end
             end
         end
-        return set
+        cache.by, cache.mine = by, mine
+        return cache
     end
-    function Auto.astroScan()       -- .list = the Toons in reach that Nap Time would help under the picked rules, .inRange = every other living Toon in reach, .tread = ones skipped for being on a treadmill
+    function Auto.chasersOf(cm, o)       -- the Twisteds chasing this character (a model in InGamePlayers), or nil
+        local l = cm.by[o.Name]
+        if l then return l end
+        local p = Players:FindFirstChild(o.Name)
+        return p and cm.by[p.DisplayName] or nil
+    end
+    function Auto.toonStats(o)       -- stealth = Stealth * StealthModifier, max stamina = Stamina * StaminaModifier, statSpeed = WalkSpeed * SpeedModifier, humSpeed = Humanoid.WalkSpeed
+        local st = o:FindFirstChild("Stats")
+        local function n(name, d)
+            local v = st and st:FindFirstChild(name)
+            local x = v and v:IsA("ValueBase") and tonumber(v.Value)
+            return x or d
+        end
+        local r = {}
+        local mx, cur = n("Stamina", nil), n("CurrentStamina", nil)
+        if mx then mx = mx * n("StaminaModifier", 1) end
+        r.pct = (cur and mx and mx > 0) and (cur / mx * 100) or nil
+        local sl = n("Stealth", nil)
+        r.stealth = sl and (sl * n("StealthModifier", 1)) or nil
+        local ws = n("WalkSpeed", nil)
+        r.statSpeed = ws and (ws * n("SpeedModifier", 1)) or nil
+        local hum = o:FindFirstChildOfClass("Humanoid")
+        r.humSpeed = hum and hum.WalkSpeed or nil
+        if hum then
+            r.hearts = hum.Health + math.max(tonumber(o:GetAttribute("BonusHearts")) or 0, 0) + math.max(tonumber(o:GetAttribute("ShieldHearts")) or 0, 0)
+            r.hurt = hum.Health < hum.MaxHealth - 0.001
+        end
+        return r
+    end
+    function Auto.healthPass(rule, st)
+        if rule == Auto.HEALTH_RULE[2] then return st.hurt == true end
+        if rule == Auto.HEALTH_RULE[3] then return st.hearts ~= nil and st.hearts <= 1.001 end
+        return true
+    end
+    -- R = the Astro or Blot settings (Stamina, Speed, Combine). stamOn: is the low stamina check wanted at all (Astro always, Blot Jr. when switched on).
+    -- chasers = the Twisteds chasing this person. The speed check needs one: it compares against the fastest of them, and fails when nothing is chasing.
+    function Auto.rulesPass(R, stamOn, st, chasers)
+        local S = Auto.SPEED_RULE
+        local speedOn = R.Speed ~= S[1]
+        local stamOk = (not stamOn) or (st.pct ~= nil and st.pct <= R.Stamina + 1e-9)
+        local spOk = true
+        if speedOn then
+            spOk = false
+            local fastest
+            for _, m in ipairs(chasers or {}) do
+                local h = m:FindFirstChildOfClass("Humanoid")
+                if h and (not fastest or h.WalkSpeed > fastest) then fastest = h.WalkSpeed end
+            end
+            if fastest then
+                local viaHum = st.humSpeed ~= nil and st.humSpeed < fastest
+                local viaStat = st.statSpeed ~= nil and st.statSpeed < fastest
+                if R.Speed == S[2] then spOk = viaHum elseif R.Speed == S[3] then spOk = viaStat else spOk = viaHum or viaStat end
+            end
+        end
+        if stamOn and speedOn and R.Combine == Auto.COMBINE_RULE[2] then return stamOk or spOk end
+        return stamOk and spOk
+    end
+
+    function Auto.astroScan()       -- .list = the Toons in reach that Nap Time would help under the picked rules, .inRange = every other living Toon in reach, .tread = ones skipped for being on a treadmill, .off = ones skipped for not being on one
         local now = os.clock()
         if now - astro.t < 0.05 then return astro end
         astro.t = now
         local C = Auto.Ability.Toon.Astro
-        local list, inRange, tread = {}, 0, 0
+        local T = Auto.ASTRO_TREADMILL
+        local list, inRange, tread, off = {}, 0, 0, 0
         local ch = LP.Character
         local root = ch and ch.PrimaryPart
         local igp = Workspace:FindFirstChild("InGamePlayers")
         if root and igp then
             local rad = astroRadius(ch)
             astro.radius = rad
-            local chased = C.Chased and chasedNames() or nil
+            local cm = (C.Chased or C.Speed ~= Auto.SPEED_RULE[1]) and Auto.chaseMap() or nil
             for _, o in ipairs(igp:GetChildren()) do
                 if o ~= ch and o:IsA("Model") then
                     local hrp, hum = o:FindFirstChild("HumanoidRootPart"), o:FindFirstChildOfClass("Humanoid")
                     if hrp and hum and hum.Health > 0 and (hrp.Position - root.Position).Magnitude <= rad then
                         inRange += 1
-                        local st = o:FindFirstChild("Stats")
-                        local cur, mx = st and st:FindFirstChild("CurrentStamina"), st and st:FindFirstChild("Stamina")
-                        local cv, mv = cur and tonumber(cur.Value), mx and tonumber(mx.Value)
-                        if cv and mv and mv > 0 and cv / mv * 100 <= C.Stamina + 1e-9 then
-                            if C.Treadmill == "Ignore Them" and onTreadmillChar(o) then tread += 1
-                            elseif chased and not chased[o.Name] then      -- low, but not being chased
+                        local st = Auto.toonStats(o)
+                        local chasers = cm and Auto.chasersOf(cm, o) or nil
+                        -- Astro always wants low stamina (0 = completely out). The speed check and who may count on top of that are the options.
+                        if Auto.rulesPass(C, true, st, chasers) and Auto.healthPass(C.Health, st) then
+                            if C.Treadmill == T[1] and onTreadmillChar(o) then tread += 1
+                            elseif C.Treadmill == T[3] and not onTreadmillChar(o) then off += 1
+                            elseif C.Chased and not chasers then      -- good enough, but not being chased
                             else list[#list + 1] = o end
                         end
                     end
                 end
             end
         end
-        astro.list, astro.inRange, astro.tread = list, inRange, tread
+        astro.list, astro.inRange, astro.tread, astro.off = list, inRange, tread, off
         return astro
     end
 
@@ -4843,6 +4945,178 @@ do
             return true
         end
         return false
+    end
+
+    -- ---------------------------------------------------------- BLOT: when is Blot Jr. worth using?
+    -- Blot Jr. is used when the gates are all open (the floor is running, enough Tapes, not over the per floor limit) AND at least one trigger fires:
+    --   Too Close   a Twisted is within the distance you picked (or its kill radius + extra studs), optionally only while you are on one heart
+    --   A Chase     a Twisted (not Dessa) is chasing me / someone else / either, and every rule you picked passes for the person being chased:
+    --               in a Twisted's Line Of Sight (and Instant Radius), low stamina, slower than the fastest Twisted chasing them, and for someone else also their
+    --               stealth against mine and their health.
+    function Auto.twistedStat(m, key)      -- the live number from the Chaser folder, else MonsterData's base value, else an attribute
+        local f = m:FindFirstChild("Chaser")
+        local nv = f and f:FindFirstChild(key)
+        if nv and nv:IsA("NumberValue") then return nv.Value end
+        local d = mdata(m)
+        local v = d and d[key]
+        if type(v) == "number" then return v end
+        local a = m:GetAttribute(key)
+        if type(a) == "number" then return a end
+        return nil
+    end
+    function Auto.twistedName(m) return (m.Name:gsub("^Twisted", ""):gsub("Monster$", "")) end
+    function Auto.blotFloorTick()      -- a new floor starts the use counter over (the floor number changed, or the floor went from not running to running)
+        local S = Auto.BlotState
+        local info = Workspace:FindFirstChild("Info")
+        local fa, fl = info and info:FindFirstChild("FloorActive"), info and info:FindFirstChild("Floor")
+        local active = fa ~= nil and fa.Value == true
+        local fnum = fl and fl:IsA("ValueBase") and fl.Value or nil
+        if (active and not S.active) or (fnum ~= nil and fnum ~= S.floor) then S.used = 0 end
+        S.active, S.floor = active, fnum
+    end
+    function Auto.blotTapes()      -- my Tapes: Workspace.Info.PlayerStats.<me>.SurvivalPoints
+        local info = Workspace:FindFirstChild("Info")
+        local ps = info and info:FindFirstChild("PlayerStats")
+        local me = ps and (ps:FindFirstChild(LP.Name) or ps:FindFirstChild(LP.DisplayName))
+        local sv = me and me:FindFirstChild("SurvivalPoints")
+        return sv and tonumber(sv.Value) or nil
+    end
+    function Auto.blotIgnore(m)      -- Blot Jr. works on lethal Twisteds too, so only Dessa and Dioda are left out, plus the ones that are asleep, passive or not after anyone yet
+        local base = norm(m.Name)
+        if base:find("dioda", 1, true) then return true end
+        return shouldIgnoreTwisted(m, base, true)
+    end
+    function Auto.blotLOS(B, hrp)      -- am I in the sight of a Twisted that counts, or (if picked) inside its Instant Radius?
+        if B.LOS == Auto.BLOT_LOS[1] then return true end
+        local orInstant = B.LOS == Auto.BLOT_LOS[3]
+        local cr = Workspace:FindFirstChild("CurrentRoom")
+        for _, room in ipairs(cr and cr:GetChildren() or {}) do
+            local mons = room:FindFirstChild("Monsters")
+            for _, m in ipairs(mons and mons:GetChildren() or {}) do
+                if m:IsA("Model") and not Auto.blotIgnore(m) then
+                    local r = rootOf(m)
+                    if r then
+                        local d = hrp.Position - r.Position
+                        local los, vr = Auto.twistedStat(m, "LineOfSight"), Auto.twistedStat(m, "VisionRadius")
+                        if los and vr then
+                            -- the same test the Twisted Visuals cone uses: close enough (Vision Radius) and the Twisted facing me at least as directly as the Line Of Sight number
+                            local flat = Vector3.new(d.X, 0, d.Z)
+                            local look = r.CFrame.LookVector
+                            local face = Vector3.new(look.X, 0, look.Z)
+                            if d.Magnitude <= vr and flat.Magnitude > 0.001 and face.Magnitude > 0.001 and face.Unit:Dot(flat.Unit) >= los then
+                                return true, Auto.twistedName(m)
+                            end
+                        end
+                        if orInstant then
+                            local ir = Auto.twistedStat(m, "InstantRadius")
+                            if ir and d.Magnitude <= ir then return true, Auto.twistedName(m) end
+                        end
+                    end
+                end
+            end
+        end
+        return false
+    end
+    function Auto.blotClose(B, hrp)      -- a Twisted that is too close: name, distance, limit
+        local cr = Workspace:FindFirstChild("CurrentRoom")
+        for _, room in ipairs(cr and cr:GetChildren() or {}) do
+            local mons = room:FindFirstChild("Monsters")
+            for _, m in ipairs(mons and mons:GetChildren() or {}) do
+                if m:IsA("Model") and not Auto.blotIgnore(m) then
+                    local r = rootOf(m)
+                    if r then
+                        local d = (r.Position - hrp.Position).Magnitude
+                        local kr = killRadiusOf(m)
+                        local limit = B.CloseMode == Auto.BLOT_CLOSE[1] and math.max(B.CloseStuds, kr) or (kr + B.CloseExtra)
+                        if d <= limit then return Auto.twistedName(m), d, limit end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+    function Auto.blotCheck(ch)      -- true, why it is worth using | false, what it is waiting for
+        local B = Auto.Ability.Toon.Blot
+        local S = Auto.BlotState
+        local hrp = ch.PrimaryPart
+        if not hrp then return false, "waiting for your character" end
+        if not S.active then return false, "waiting for the floor to start" end
+        if B.Tapes then
+            local tapes = Auto.blotTapes()
+            if not tapes or tapes < B.TapeAmount then
+                return false, string.format("waiting for %d Tapes (you have %s)", B.TapeAmount, tapes and tostring(math.floor(tapes)) or "none")
+            end
+        end
+        if B.Limit and S.used >= B.LimitAmount then return false, string.format("already used %d of %d times this floor", S.used, B.LimitAmount) end
+        local me = Auto.toonStats(ch)
+        -- trigger 1: a Twisted is too close
+        if B.Close then
+            local nm, d, limit = Auto.blotClose(B, hrp)
+            if nm and (B.CloseHealth ~= Auto.BLOT_CLOSE_HEALTH[2] or (me.hearts ~= nil and me.hearts <= 1.001)) then
+                return true, string.format("%s was %.0f studs away (limit %.0f)", nm, d, limit)
+            end
+        end
+        -- trigger 2: a chase
+        local CH = Auto.BLOT_CHASE
+        if B.Chase ~= CH[4] then
+            local wantMe = B.Chase == CH[1] or B.Chase == CH[3]
+            local wantOther = B.Chase == CH[2] or B.Chase == CH[3]
+            local cm = Auto.chaseMap(true)
+            if Auto.blotLOS(B, hrp) then
+                if wantMe and #cm.mine > 0 and Auto.rulesPass(B, B.StamOn, me, cm.mine) then
+                    return true, "a Twisted is chasing you"
+                end
+                if wantOther then
+                    local igp = Workspace:FindFirstChild("InGamePlayers")
+                    local SR = Auto.BLOT_STEALTH
+                    for _, o in ipairs(igp and igp:GetChildren() or {}) do
+                        if o ~= ch and o:IsA("Model") then
+                            local hm = o:FindFirstChildOfClass("Humanoid")
+                            local chasers = hm and hm.Health > 0 and Auto.chasersOf(cm, o) or nil
+                            if chasers then
+                                local st = Auto.toonStats(o)
+                                local stealthOk
+                                if B.Stealth == SR[1] then stealthOk = true
+                                elseif st.stealth == nil or me.stealth == nil then stealthOk = false
+                                elseif B.Stealth == SR[2] then stealthOk = st.stealth < me.stealth - 1e-9
+                                else stealthOk = st.stealth <= me.stealth + 1e-9 end
+                                if stealthOk and Auto.healthPass(B.Health, st) and Auto.rulesPass(B, B.StamOn, st, chasers) then
+                                    return true, o.Name .. " is being chased"
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if B.Close and B.Chase == CH[4] then return false, "waiting for a Twisted to get too close" end
+        if not B.Close and B.Chase == CH[4] then return false, "no trigger is picked" end
+        return false, "waiting for the conditions"
+    end
+
+    -- ---------------------------------------------------------- BOBETTE: Precious Packaging
+    -- Used only while a Twisted is chasing you AND one of the Twisteds chasing you is too close: within the distance you picked, or within its kill radius plus
+    -- the extra studs (7 by default). Optionally only on one heart. Every Twisted counts except Twisted Dessa (Dioda, lethal ones and Connie too).
+    function Auto.bobetteCheck(ch)      -- true, why | false, what it is waiting for
+        local Bo = Auto.Ability.Toon.Bobette
+        local hrp = ch.PrimaryPart
+        if not hrp then return false, "waiting for your character" end
+        local cm = Auto.chaseMap()
+        if #cm.mine == 0 then return false, "waiting until a Twisted is chasing you" end
+        if Bo.Health == Auto.BLOT_CLOSE_HEALTH[2] then
+            local me = Auto.toonStats(ch)
+            if not (me.hearts ~= nil and me.hearts <= 1.001) then return false, "waiting until you are on one heart" end
+        end
+        for _, m in ipairs(cm.mine) do
+            local r = rootOf(m)
+            if r then
+                local d = (r.Position - hrp.Position).Magnitude
+                local kr = killRadiusOf(m)
+                local limit = Bo.Mode == Auto.BLOT_CLOSE[1] and math.max(Bo.Studs, kr) or (kr + Bo.Extra)
+                if d <= limit then return true, string.format("%s was %.0f studs away (limit %.0f)", Auto.twistedName(m), d, limit) end
+            end
+        end
+        return false, "no Twisted chasing you is close enough yet"
     end
 
     -- ---------------------------------------------------------- CHASE SAFETY
@@ -4968,6 +5242,7 @@ do
     local function autoAbility()
         local A = Auto.Ability
         local now = os.clock()
+        Auto.blotFloorTick()                                      -- keeps Blot Jr.'s uses per floor honest even while the ability is on cooldown
         local custom = A.Mode == Auto.MODE.Custom
         if custom then chaseWatch(); if A.Heal then healWatch() end end         -- watched every frame, even on cooldown, so "just spotted" really means just now and not "the cooldown just ended mid-chase"
         local ch = LP.Character
@@ -5019,6 +5294,18 @@ do
             A.Status = "Brusha: ready, waiting until nothing is chasing you"
             return
         end
+        local bobWhy
+        if tm and tm.id == "Bobette" then
+            local go, why = Auto.bobetteCheck(ch)
+            if not go then A.Status = "Bobette: ready, " .. why; return end
+            bobWhy = why
+        end
+        local blotWhy
+        if tm and tm.id == "Blot" then
+            local go, why = Auto.blotCheck(ch)
+            if not go then A.Status = "Blot: ready, " .. why; return end
+            blotWhy = why
+        end
         local events = ReplicatedStorage:FindFirstChild("Events")
         local ev = events and events:FindFirstChild("AbilityEvent")
         local root = ch.PrimaryPart
@@ -5035,6 +5322,11 @@ do
             if not ok then aa.hold = nil; A.Status = "The press failed to send"
             elseif type(reply) == "table" and reply[1] == "CantUse" then aa.hold = nil; A.Status = "The server refused it: " .. tostring(reply[2])
             elseif isHold then A.Status = "Astro: holding Nap Time"
+            elseif bobWhy then A.Status = "Bobette: used Precious Packaging (" .. bobWhy .. ")"
+            elseif blotWhy then
+                local S = Auto.BlotState
+                S.used += 1
+                A.Status = string.format("Blot: used (%s). %d use%s this floor", blotWhy, S.used, S.used == 1 and "" or "s")
             else A.Status = "Used your ability" end
         end)
     end
@@ -9620,6 +9912,31 @@ UI.hints = {
     ["Astro: Low Stamina (%)"] = "Nap Time starts when someone in reach is at or below this percent of their max stamina. 0 means fully out.",
     ["Astro: They Must Be Chased"] = "Only counts low stamina Toons that a Twisted (not Dessa) is chasing right now.",
     ["Astro: Toons On Treadmills"] = "Ignore them completely, or count them like anyone else so Nap Time refills them when they run low.",
+    ["Astro: Their Health"] = "Whose health counts. Ignore it, only Toons that are hurt, or only Toons on one heart.",
+    ["Astro: Speed Check"] = "Only counts a Toon slower than the fastest Twisted chasing them (Humanoid speed, WalkSpeed x SpeedModifier, or either). Needs them to be chased.",
+    ["Astro: Stamina And Speed"] = "Both Must Be True: low stamina and slower. Low Stamina Has Priority: low stamina alone is enough, otherwise being slower still counts.",
+    ["Blot: Need Tapes"] = "Only uses Blot Jr. when you have enough Tapes (SurvivalPoints). Off by default.",
+    ["Blot: Tapes Needed"] = "How many Tapes you need before Blot Jr. is used.",
+    ["Blot: Limit Uses Per Floor"] = "Stops after a set number of uses each floor. Off by default.",
+    ["Blot: Uses Per Floor"] = "How many times Blot Jr. may be used each floor. The count starts over on every new floor.",
+    ["Blot: This Floor"] = "Live: how many times it was used this floor, and how many Tapes you have.",
+    ["Blot: Use While A Twisted Is"] = "Chasing you, chasing someone else, or either. Don't Use For Chases leaves it to the Too Close option.",
+    ["Blot: Line Of Sight"] = "Needs you to be in an awake Twisted's line of sight, or (if picked) inside its Instant Radius instead.",
+    ["Blot: Their Stealth"] = "For someone else being chased: their Stealth x StealthModifier against yours.",
+    ["Blot: Their Health"] = "For someone else being chased: ignore their health, they must be hurt, or they must be on one heart.",
+    ["Blot: Chased Must Be Low On Stamina"] = "The person being chased (you or someone else) has to be low on stamina.",
+    ["Blot: Low Stamina (%)"] = "At or below this percent of max stamina (Stamina x StaminaModifier). 0 means fully out.",
+    ["Blot: Speed Check"] = "The person being chased has to be slower than the fastest Twisted chasing them (Humanoid speed, WalkSpeed x SpeedModifier, or either).",
+    ["Blot: Stamina And Speed"] = "Both Must Be True: low stamina and slower. Low Stamina Has Priority: low stamina alone is enough, otherwise being slower still counts.",
+    ["Blot: Use When A Twisted Is Too Close"] = "Also uses it when an awake Twisted gets too close to you, no chase needed.",
+    ["Blot: Too Close Means"] = "A fixed distance in studs, or each Twisted's own kill radius plus extra studs.",
+    ["Blot: Too Close Distance (Studs)"] = "How close a Twisted has to be. A Twisted's kill radius counts if it is bigger.",
+    ["Blot: Extra Studs Beyond Kill Radius"] = "Studs added to a Twisted's kill radius. 7 by default.",
+    ["Blot: Too Close Health"] = "Use it at any health, or only when you are on one heart.",
+    ["Bobette: Too Close Means"] = "A fixed distance in studs, or each chasing Twisted's own kill radius plus extra studs.",
+    ["Bobette: Too Close Distance (Studs)"] = "How close a Twisted chasing you has to be. Its kill radius counts if it is bigger.",
+    ["Bobette: Extra Studs Beyond Kill Radius"] = "Studs added to a chasing Twisted's kill radius. 7 by default.",
+    ["Bobette: Health"] = "Use it at any health, or only when you are on one heart.",
     ["Astro: In Reach"] = "Live: how many Toons are inside your Nap radius and how many of them would be helped.",
     ["Brusha: Auto Ability"] = "All The Time uses her ability whenever it's ready. Only When Not Being Chased waits until no Twisted (not Dessa) is chasing you.",
     ["Brusha: Inspire Mode"] = "What happens to the paint minigame. Instant Inspire skips it. Auto Inspire plays it out on screen but swipes for you.",
@@ -11562,11 +11879,98 @@ Twisted's Kill Radius: triggers when any Twisted is within its own kill radius p
                     ctl[#ctl + 1] = { t = "text", text = "Also needs the low stamina Toon to be chased by a Twisted right now. Twisted Dessa never counts." }
                     ctl[#ctl + 1] = { t = "dropdown", text = "Astro: Toons On Treadmills", get = function() return Az.Treadmill end,
                         options = function() return Auto.ASTRO_TREADMILL end, set = function(o) Az.Treadmill = o end }
-                    ctl[#ctl + 1] = { t = "text", text = "Ignore Them leaves anyone working a treadmill machine out of it completely. Restore Their Stamina When Low treats them like everyone else, so Nap Time refills a Toon that ran low on a treadmill." }
+                    ctl[#ctl + 1] = { t = "text", text = "Ignore Them leaves anyone working a treadmill machine out of it completely. Restore Their Stamina When Low treats them like everyone else, so Nap Time refills a Toon that ran low on a treadmill. Only Restore Those On Treadmills is the opposite of Ignore Them: only someone working a treadmill machine counts." }
+                    ctl[#ctl + 1] = { t = "dropdown", text = "Astro: Their Health", get = function() return Az.Health end,
+                        options = function() return Auto.HEALTH_RULE end, set = function(o) Az.Health = o end }
+                    ctl[#ctl + 1] = { t = "text", text = "Ignore Their Health doesn't look at health. They Must Be Hurt needs the Toon to be missing health. They Must Be On One Heart needs them on one heart or less (bonus and shield hearts count)." }
+                    ctl[#ctl + 1] = { t = "dropdown", text = "Astro: Speed Check", get = function() return Az.Speed end,
+                        options = function() return Auto.SPEED_RULE end, set = function(o) Az.Speed = o; refreshPage() end }
+                    ctl[#ctl + 1] = { t = "text", text = "Only counts a Toon that is slower than the fastest Twisted chasing them: their Humanoid speed, or their WalkSpeed x SpeedModifier, or either one, against that Twisted's Humanoid speed. Needs the Toon to be chased by a Twisted (not Dessa), so it also works with Chased switched off." }
+                    if Az.Speed ~= Auto.SPEED_RULE[1] then
+                        ctl[#ctl + 1] = { t = "dropdown", text = "Astro: Stamina And Speed", get = function() return Az.Combine end,
+                            options = function() return Auto.COMBINE_RULE end, set = function(o) Az.Combine = o end }
+                        ctl[#ctl + 1] = { t = "text", text = "Both Must Be True: low on stamina AND slower than the Twisted. Low Stamina Has Priority: being low on stamina is enough on its own, and anyone who isn't low still counts if they are slower than the Twisted." }
+                    end
                     ctl[#ctl + 1] = { t = "readout", text = "Astro: In Reach", get = function()
                         local sc = Auto.astroScan()
-                        return string.format("%d in reach, %d would be helped%s", sc.inRange, #sc.list, sc.tread > 0 and (", " .. sc.tread .. " on treadmills ignored") or "")
+                        return string.format("%d in reach, %d would be helped%s%s", sc.inRange, #sc.list, sc.tread > 0 and (", " .. sc.tread .. " on treadmills ignored") or "", (sc.off or 0) > 0 and (", " .. sc.off .. " off treadmills ignored") or "")
                     end }
+                elseif tm.id == "Blot" then
+                    local Bl = A.Toon.Blot
+                    local CHs = Auto.BLOT_CHASE
+                    local anyChase = Bl.Chase ~= CHs[4]
+                    local wantOther = Bl.Chase == CHs[2] or Bl.Chase == CHs[3]
+                    ctl[#ctl + 1] = head("Blot")
+                    ctl[#ctl + 1] = { t = "text", text = "Blot Jr. is used when every rule that always applies is met (the floor is running, enough Tapes, not over the use limit) AND at least one of two things happens: someone is being chased in a way that matches the rules below, or a Twisted gets too close to you. Twisted Dessa and Twisted Dioda never count, but lethal Twisteds do. Nothing here happens while Auto Ability is off." }
+                    ctl[#ctl + 1] = { t = "toggle", text = "Blot: Need Tapes", get = function() return Bl.Tapes end, set = function(v) Bl.Tapes = v; refreshPage() end }
+                    if Bl.Tapes then
+                        ctl[#ctl + 1] = { t = "slider", text = "Blot: Tapes Needed", min = 0, max = 1000, dec = 0, step = 1, get = function() return Bl.TapeAmount end, set = function(v) Bl.TapeAmount = v end }
+                    end
+                    ctl[#ctl + 1] = { t = "toggle", text = "Blot: Limit Uses Per Floor", get = function() return Bl.Limit end, set = function(v) Bl.Limit = v; refreshPage() end }
+                    if Bl.Limit then
+                        ctl[#ctl + 1] = { t = "slider", text = "Blot: Uses Per Floor", min = 1, max = 20, dec = 0, step = 1, get = function() return Bl.LimitAmount end, set = function(v) Bl.LimitAmount = v end }
+                    end
+                    ctl[#ctl + 1] = { t = "readout", text = "Blot: This Floor", get = function()
+                        local tapes = Auto.blotTapes()
+                        return string.format("%d use%s%s, %s Tapes", Auto.BlotState.used, Auto.BlotState.used == 1 and "" or "s", Bl.Limit and (" of " .. Bl.LimitAmount) or "", tapes and tostring(math.floor(tapes)) or "no")
+                    end }
+                    ctl[#ctl + 1] = head("Blot: Chases")
+                    ctl[#ctl + 1] = { t = "dropdown", text = "Blot: Use While A Twisted Is", get = function() return Bl.Chase end,
+                        options = function() return Auto.BLOT_CHASE end, set = function(o) Bl.Chase = o; refreshPage() end }
+                    if anyChase then
+                        ctl[#ctl + 1] = { t = "dropdown", text = "Blot: Line Of Sight", get = function() return Bl.LOS end,
+                            options = function() return Auto.BLOT_LOS end, set = function(o) Bl.LOS = o end }
+                        ctl[#ctl + 1] = { t = "text", text = "Needs YOU to be in the sight of a Twisted that is awake: close enough (its Vision Radius) and the Twisted facing you at least as directly as its Line Of Sight number. With Line Of Sight Or Instant Radius, being inside any awake Twisted's Instant Radius counts too, even when it isn't facing you." }
+                        if wantOther then
+                            ctl[#ctl + 1] = { t = "dropdown", text = "Blot: Their Stealth", get = function() return Bl.Stealth end,
+                                options = function() return Auto.BLOT_STEALTH end, set = function(o) Bl.Stealth = o end }
+                            ctl[#ctl + 1] = { t = "text", text = "For someone else who is being chased: their Stealth x StealthModifier compared to yours. Lower Than Mine needs theirs to be below yours, Equal Or Lower Than Mine lets them tie." }
+                            ctl[#ctl + 1] = { t = "dropdown", text = "Blot: Their Health", get = function() return Bl.Health end,
+                                options = function() return Auto.HEALTH_RULE end, set = function(o) Bl.Health = o end }
+                            ctl[#ctl + 1] = { t = "text", text = "For someone else who is being chased. Ignore Their Health doesn't look at it, They Must Be Hurt needs them to be missing health, They Must Be On One Heart needs one heart or less (bonus and shield hearts count)." }
+                        end
+                        ctl[#ctl + 1] = { t = "toggle", text = "Blot: Chased Must Be Low On Stamina", get = function() return Bl.StamOn end, set = function(v) Bl.StamOn = v; refreshPage() end }
+                        if Bl.StamOn then
+                            ctl[#ctl + 1] = { t = "slider", text = "Blot: Low Stamina (%)", min = 0, max = 100, dec = 0, step = 1, get = function() return Bl.Stamina end, set = function(v) Bl.Stamina = v end }
+                            ctl[#ctl + 1] = { t = "text", text = "Low means at or below this percent of their max stamina, which is Stamina x StaminaModifier. 0 means completely out. You can type any number, like 12.5." }
+                        end
+                        ctl[#ctl + 1] = { t = "dropdown", text = "Blot: Speed Check", get = function() return Bl.Speed end,
+                            options = function() return Auto.SPEED_RULE end, set = function(o) Bl.Speed = o; refreshPage() end }
+                        ctl[#ctl + 1] = { t = "text", text = "The person being chased has to be slower than the fastest Twisted chasing them: their Humanoid speed, or their WalkSpeed x SpeedModifier, or either one, against that Twisted's Humanoid speed. The stamina and speed checks are done for whoever is chased: you, or the other person." }
+                        if Bl.StamOn and Bl.Speed ~= Auto.SPEED_RULE[1] then
+                            ctl[#ctl + 1] = { t = "dropdown", text = "Blot: Stamina And Speed", get = function() return Bl.Combine end,
+                                options = function() return Auto.COMBINE_RULE end, set = function(o) Bl.Combine = o end }
+                            ctl[#ctl + 1] = { t = "text", text = "Both Must Be True: low on stamina AND slower than the Twisted. Low Stamina Has Priority: being low on stamina is enough on its own, and anyone who isn't low still counts if they are slower than the Twisted." }
+                        end
+                    end
+                    ctl[#ctl + 1] = head("Blot: Twisted Too Close")
+                    ctl[#ctl + 1] = { t = "toggle", text = "Blot: Use When A Twisted Is Too Close", get = function() return Bl.Close end, set = function(v) Bl.Close = v; refreshPage() end }
+                    if Bl.Close then
+                        ctl[#ctl + 1] = { t = "dropdown", text = "Blot: Too Close Means", get = function() return Bl.CloseMode end,
+                            options = function() return Auto.BLOT_CLOSE end, set = function(o) Bl.CloseMode = o; refreshPage() end }
+                        if Bl.CloseMode == Auto.BLOT_CLOSE[1] then
+                            ctl[#ctl + 1] = { t = "slider", text = "Blot: Too Close Distance (Studs)", min = 3, max = 80, dec = 0, step = 1, get = function() return Bl.CloseStuds end, set = function(v) Bl.CloseStuds = v end }
+                        else
+                            ctl[#ctl + 1] = { t = "slider", text = "Blot: Extra Studs Beyond Kill Radius", min = 0, max = 60, dec = 0, step = 1, get = function() return Bl.CloseExtra end, set = function(v) Bl.CloseExtra = v end }
+                        end
+                        ctl[#ctl + 1] = { t = "dropdown", text = "Blot: Too Close Health", get = function() return Bl.CloseHealth end,
+                            options = function() return Auto.BLOT_CLOSE_HEALTH end, set = function(o) Bl.CloseHealth = o end }
+                        ctl[#ctl + 1] = { t = "text", text = "Uses it when an awake Twisted is within the distance you picked (a Twisted's own kill radius always counts if it is bigger), or within its kill radius plus the extra studs. This works on its own, without anyone being chased and without the Line Of Sight rule, and it is the way to use Blot Jr. when the chase option above is off. Only On One Heart waits until you are on one heart or less (bonus and shield hearts count)." }
+                    end
+                elseif tm.id == "Bobette" then
+                    local Bo = A.Toon.Bobette
+                    ctl[#ctl + 1] = head("Bobette")
+                    ctl[#ctl + 1] = { t = "text", text = "Precious Packaging is only used while a Twisted is chasing you and one of the Twisteds chasing you is too close. Every Twisted counts except Twisted Dessa. Nothing here happens while Auto Ability is off." }
+                    ctl[#ctl + 1] = { t = "dropdown", text = "Bobette: Too Close Means", get = function() return Bo.Mode end,
+                        options = function() return Auto.BLOT_CLOSE end, set = function(o) Bo.Mode = o; refreshPage() end }
+                    if Bo.Mode == Auto.BLOT_CLOSE[1] then
+                        ctl[#ctl + 1] = { t = "slider", text = "Bobette: Too Close Distance (Studs)", min = 3, max = 80, dec = 0, step = 1, get = function() return Bo.Studs end, set = function(v) Bo.Studs = v end }
+                    else
+                        ctl[#ctl + 1] = { t = "slider", text = "Bobette: Extra Studs Beyond Kill Radius", min = 0, max = 60, dec = 0, step = 1, get = function() return Bo.Extra end, set = function(v) Bo.Extra = v end }
+                    end
+                    ctl[#ctl + 1] = { t = "dropdown", text = "Bobette: Health", get = function() return Bo.Health end,
+                        options = function() return Auto.BLOT_CLOSE_HEALTH end, set = function(o) Bo.Health = o end }
+                    ctl[#ctl + 1] = { t = "text", text = "Distance In Studs uses one distance for every chasing Twisted (its own kill radius counts if it is bigger). Twisted's Kill Radius uses each chasing Twisted's own kill radius plus the extra studs. Only On One Heart waits until you are on one heart or less (bonus and shield hearts count)." }
                 elseif tm.id == "Brusha" then
                     local Bz = A.Toon.Brusha
                     ctl[#ctl + 1] = head("Brusha")
@@ -11651,7 +12055,7 @@ Twisted's Kill Radius: triggers when any Twisted is within its own kill radius p
                 if tm then
                     toonControls(ctl, tm)
                 else
-                    ctl[#ctl + 1] = { t = "text", text = "Your Toon has no special options (or none has been detected yet: it is picked up once you are in a round as your Toon), so nothing is used automatically in this mode. The options show up here by themselves when you play a Toon that has some. Right now only Brusha has any." }
+                    ctl[#ctl + 1] = { t = "text", text = "Your Toon has no special options (or none has been detected yet: it is picked up once you are in a round as your Toon), so nothing is used automatically in this mode. The options show up here by themselves when you play a Toon that has some. Right now Astro, Blot, Bobette and Brusha have some." }
                 end
             elseif A.Mode == MODE.ToonManual then
                 ctl[#ctl + 1] = head("Toon Specific")
@@ -19701,6 +20105,9 @@ Features.switches = {
             AutoAbility = Auto.Ability.On, AutoAbilityMode = Auto.Ability.Mode, AutoAbilityAll = Auto.Ability.All,
             AutoAbilityToonManual = Auto.Ability.Toon.Manual, AutoAbilityBrushaUse = Auto.Ability.Toon.Brusha.Use, AutoAbilityBrushaInspire = Auto.Ability.Toon.Brusha.Inspire,
             AutoAbilityAstroStamina = Auto.Ability.Toon.Astro.Stamina, AutoAbilityAstroChased = Auto.Ability.Toon.Astro.Chased, AutoAbilityAstroTreadmill = Auto.Ability.Toon.Astro.Treadmill,
+            AutoAbilityAstroHealth = Auto.Ability.Toon.Astro.Health, AutoAbilityAstroSpeed = Auto.Ability.Toon.Astro.Speed, AutoAbilityAstroCombine = Auto.Ability.Toon.Astro.Combine,
+            AutoAbilityBobette = (function() local b = Auto.Ability.Toon.Bobette; local o = {}; for k, v in pairs(b) do o[k] = v end; return o end)(),
+            AutoAbilityBlot = (function() local b = Auto.Ability.Toon.Blot; local o = {}; for k, v in pairs(b) do o[k] = v end; return o end)(),
             AutoAbilitySpotted = Auto.Ability.Spotted, AutoAbilityChasing = Auto.Ability.Chasing, AutoAbilityHeal = Auto.Ability.Heal, AutoAbilityHurt = Auto.Ability.Hurt,
             AutoAbilityHealCheck = (function() local B = Features.autoitems.AbHeal; return { Mode = B.Mode, Studs = B.Studs, Extra = B.Extra, When = B.When, OnlyChased = B.OnlyChased, Delay = B.Delay, SkipSpared = B.SkipSpared, SquirmLeft = B.SquirmLeft, Connie = B.Connie, ConnieStuds = B.ConnieStuds, Always = B.Always, Never = B.Never, Lethals = B.Lethals } end)(),
             AutoAbilityNearPlayer = Auto.Ability.NearPlayer, AutoAbilityNearSpecific = Auto.Ability.NearSpecific, AutoAbilityNearFriends = Auto.Ability.NearFriends,
@@ -19788,6 +20195,27 @@ Features.switches = {
                 if tonumber(d.AutoAbilityAstroStamina) then Az.Stamina = math.clamp(tonumber(d.AutoAbilityAstroStamina), 0, 50) end
                 if has("AutoAbilityAstroChased") then Az.Chased = d.AutoAbilityAstroChased == true end
                 if table.find(Auto.ASTRO_TREADMILL, d.AutoAbilityAstroTreadmill) then Az.Treadmill = d.AutoAbilityAstroTreadmill end
+                if table.find(Auto.HEALTH_RULE, d.AutoAbilityAstroHealth) then Az.Health = d.AutoAbilityAstroHealth end
+                if table.find(Auto.SPEED_RULE, d.AutoAbilityAstroSpeed) then Az.Speed = d.AutoAbilityAstroSpeed end
+                if table.find(Auto.COMBINE_RULE, d.AutoAbilityAstroCombine) then Az.Combine = d.AutoAbilityAstroCombine end
+            end
+            if type(d.AutoAbilityBobette) == "table" then
+                local s, Bo = d.AutoAbilityBobette, AB.Toon.Bobette
+                if table.find(Auto.BLOT_CLOSE, s.Mode) then Bo.Mode = s.Mode end
+                if table.find(Auto.BLOT_CLOSE_HEALTH, s.Health) then Bo.Health = s.Health end
+                if type(s.Studs) == "number" then Bo.Studs = math.clamp(s.Studs, 3, 80) end
+                if type(s.Extra) == "number" then Bo.Extra = math.clamp(s.Extra, 0, 60) end
+            end
+            if type(d.AutoAbilityBlot) == "table" then
+                local s, Bz = d.AutoAbilityBlot, AB.Toon.Blot
+                for key, list in pairs({ LOS = Auto.BLOT_LOS, Chase = Auto.BLOT_CHASE, Stealth = Auto.BLOT_STEALTH, Health = Auto.HEALTH_RULE, Speed = Auto.SPEED_RULE,
+                        Combine = Auto.COMBINE_RULE, CloseMode = Auto.BLOT_CLOSE, CloseHealth = Auto.BLOT_CLOSE_HEALTH }) do
+                    if table.find(list, s[key]) then Bz[key] = s[key] end
+                end
+                for _, k in ipairs({ "Tapes", "StamOn", "Close", "Limit" }) do if type(s[k]) == "boolean" then Bz[k] = s[k] end end
+                for _, r in ipairs({ { "TapeAmount", 0, 1000 }, { "Stamina", 0, 100 }, { "CloseStuds", 3, 80 }, { "CloseExtra", 0, 60 }, { "LimitAmount", 1, 20 } }) do
+                    if type(s[r[1]]) == "number" then Bz[r[1]] = math.clamp(s[r[1]], r[2], r[3]) end
+                end
             end
             if table.find(Auto.BRUSHA_USE, d.AutoAbilityBrushaUse) then AB.Toon.Brusha.Use = d.AutoAbilityBrushaUse end
             if table.find(Auto.BRUSHA_INSPIRE, d.AutoAbilityBrushaInspire) then
