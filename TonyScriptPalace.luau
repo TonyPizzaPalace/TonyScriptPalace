@@ -3515,8 +3515,9 @@ do
         walkRP.FilterType = Enum.RaycastFilterType.Include
         walkRP.IgnoreWater = true
         walkRP.RespectCanCollide = false
-        nl.con = RunService.Stepped:Connect(function()      -- before the physics step, so a part is off before you can hit it
+        nl.con = RunService.Stepped:Connect(function(_, dt)      -- before the physics step, so a part is off before you can hit it
             if not alive then return end
+            dt = math.clamp(tonumber(dt) or 1 / 60, 0.001, 0.25)
             local ch = nc.body()
             local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
             if not hrp then return end
@@ -3527,7 +3528,9 @@ do
                 local hum0 = ch:FindFirstChildOfClass("Humanoid")
                 if hum0 then bottom = math.min(bottom, hrp.Position.Y - hrp.Size.Y / 2 - hum0.HipHeight) end
                 local vel = hrp.AssemblyLinearVelocity
-                local lx, lz = vel.X * 0.1, vel.Z * 0.1            -- a few frames ahead
+                -- a few frames ahead (further at a low frame rate: the physics takes several steps between two passes of this, so 0.1 s was too short and you hit the wall first)
+                local look = math.clamp(dt * 2.5, 0.1, 0.4)
+                local lx, lz = vel.X * look, vel.Z * look
                 local half = math.max(size.X, size.Z) / 2
                 local cam = Workspace.CurrentCamera
                 op.FilterDescendantsInstances = cam and { ch, cam } or { ch }
@@ -3539,6 +3542,15 @@ do
                 -- whatever its size or shape. The tread rules below only protect parts up to 16 studs wide, so a wide, shallow tread was removed ahead of you and
                 -- you fell through the stairs. A tread this already switched off is given back as soon as it is under or just ahead of your feet.
                 local walk = {}
+                -- only ground you can really stand on / step onto counts as walkable: surfaces up to 1.6 studs above your feet, and nothing above floor level
+                -- inside a Walls folder. The old rule protected ANY surface up to 1.9 studs up, so the low base of a wall stayed solid (or was handed straight
+                -- back after being switched off) and you kept running into it.
+                local function walkable(h)
+                    local y = h.Position.Y
+                    if y > bottom + 1.6 then return false end
+                    if y > bottom + 0.6 and h.Instance:FindFirstAncestor("Walls") then return false end
+                    return true
+                end
                 do
                     local wdirs = {}
                     local v2 = Vector3.new(vel.X, 0, vel.Z)
@@ -3559,10 +3571,10 @@ do
                     for _, pt in ipairs(pts) do
                         local o = Vector3.new(pt.X, bottom + 1.9, pt.Z)
                         local h1 = Workspace:Raycast(o, Vector3.new(0, -5, 0), rp)
-                        if h1 and h1.Normal.Y > 0.5 then walk[h1.Instance] = true end
+                        if h1 and h1.Normal.Y > 0.5 and walkable(h1) then walk[h1.Instance] = true end
                         if #tracked > 0 then
                             local h2 = Workspace:Raycast(o, Vector3.new(0, -5, 0), walkRP)
-                            if h2 and h2.Normal.Y > 0.5 then
+                            if h2 and h2.Normal.Y > 0.5 and walkable(h2) then
                                 local ph = h2.Instance
                                 walk[ph] = true
                                 if nl.parts[ph] then nl.parts[ph] = nil; nl.tilted[ph] = nil; ph.CanCollide = true end
