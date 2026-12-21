@@ -3155,309 +3155,26 @@ do
         if not ok and not warned then warned = true; warn("[Tony Script Palace Speed] " .. tostring(err)) end
     end)
     ------------------------------------------------------------------
-    -- NOCLIP (World tab). Turns off collision on the map, not on you:
-    --   * everything named NoClip, NoClip_Collider, InvisBlock, InvisWall, CylinderCollider, WallCollider or VisualGuard (and anything with a name you add),
-    --   * every part inside a "Walls" folder/model EXCEPT floors, so walls, columns and window frames stop blocking
-    --     you but you do not fall through the ground,
-    --   * inside Labs' LabsFakeElevator only: DoorHitbox, DoorVisible and the whole ElevatorDoor model.
-    --   * Everything mode (on by default): every anchored part in the whole workspace (room, elevator, ...) except anything named Floor or FloorIchor or
-    --     inside a Floor folder, the Baseplate far below the map, anything with a Humanoid above it (players, Twisteds), the camera and the terrain.
-    -- Whatever the rule, nothing inside a folder or model named Stairs is ever touched.
-    -- Original values are remembered and restored, new parts (new rooms) are caught as they appear, and the game
-    -- turning collision back on is undone.
+    -- NOCLIP (World tab). Turns off collision on YOUR body: your Toon, or your Spectator Ghost once you are out.
+    -- A game can watch for that, so before anything is touched, the game's own listeners on every body part's CanCollide, CanQuery and CanTouch
+    -- changed-signals are disconnected with getconnections. Anything the game hooks up later (a respawn, a new accessory) is caught again twice
+    -- a second. With those listeners gone nothing flips collision back or reports it, so the old map sweeps, name lists and floor rules are not needed:
+    -- you keep standing on the ground because the Humanoid holds you up with its own floor probe, not with collision.
+    -- Without getconnections it still works, it just has no protection against such listeners.
+    -- Original CanCollide values are remembered and put back when it is turned off.
     ------------------------------------------------------------------
-    local NC_NAMES = { NoClip = true, NoClip_Collider = true, InvisBlock = true, InvisWall = true, CylinderCollider = true, WallCollider = true, VisualGuard = true }
-    local nc = { on = false, walls = true, all = true, smart = true, keep = {}, accK = 0, extra = {}, parts = {}, boxes = {}, boxCons = {}, conns = {}, gen = 0, accP = 0, accB = 0, accR = 0, sweeping = false }
-    local function ncWanted(name) return NC_NAMES[name] or nc.extra[name] end
-    local NC_KEEP = { "floor", "stair", "ramp", "ground" }      -- names (of the part or its folder) that stay solid
-    local function ncIsFloor(part)            -- stays solid: named like a floor/stairs, or a THIN horizontal slab
-        local n = part.Name:lower()
-        local pn = part.Parent and part.Parent.Name:lower() or ""
-        for _, k in ipairs(NC_KEEP) do
-            if n:find(k, 1, true) or pn:find(k, 1, true) then return true end
-        end
-        local cf, sz = part.CFrame, part.Size
-        local r, u, l = cf.RightVector, cf.UpVector, cf.LookVector
-        local h  = math.abs(r.Y) * sz.X + math.abs(u.Y) * sz.Y + math.abs(l.Y) * sz.Z
-        local ex = math.abs(r.X) * sz.X + math.abs(u.X) * sz.Y + math.abs(l.X) * sz.Z
-        local ez = math.abs(r.Z) * sz.X + math.abs(u.Z) * sz.Y + math.abs(l.Z) * sz.Z
-        return h <= 4 and h < math.min(ex, ez)      -- thick blocks and tall walls are NOT floors
-    end
-    -- Anything inside a folder (or model) called Stairs is never touched, whatever it is named, so stairs stay walkable.
-    -- Every way a part can be picked up (names, Walls, the fake elevator, your own names) goes through ncTrack, so this one check covers them all.
-    local function ncInStairs(part)
-        local a = part:FindFirstAncestor("Stairs")
-        while a do
-            if a:IsA("Folder") or a:IsA("Model") then return true end
-            a = a.Parent and a.Parent:FindFirstAncestor("Stairs")
-        end
-        return false
-    end
-    -- "Everything" mode: every fixed part in the whole game (the room, the elevator, ...) EXCEPT floors, Stairs and characters.
-    -- A floor is anything named Floor or FloorIchor (the Ichor floor tiles), or anything inside a folder or model named Floor.
-    local function ncInFloor(part)
-        if part.Name == "Floor" or part.Name == "FloorIchor" then return true end
-        local a = part:FindFirstAncestor("Floor")
-        while a do
-            if a:IsA("Folder") or a:IsA("Model") then return true end
-            a = a.Parent and a.Parent:FindFirstAncestor("Floor")
-        end
-        return false
-    end
-    local function ncInRig(part)             -- part of a model with a Humanoid (Twisteds, toons): never touched
-        local m = part:FindFirstAncestorOfClass("Model")
-        while m do
-            if m:FindFirstChildOfClass("Humanoid") then return true end
-            m = m.Parent and m.Parent:FindFirstAncestorOfClass("Model")
-        end
-        return false
-    end
-    local function ncTrack(part)
-        if ncInStairs(part) or nc.keep[part] then return end
-        if nc.all and ncInFloor(part) then return end          -- in Everything mode floors always stay solid, whatever rule picked them
-        if nc.parts[part] == nil then nc.parts[part] = part.CanCollide end
-        if part.CanCollide then part.CanCollide = false end
-    end
-    local function ncBox(box, kind)           -- kind "all": every part; "walls": every part that is not a floor
-        nc.boxes[box] = kind
-        for _, d in ipairs(box:GetDescendants()) do
-            if d:IsA("BasePart") and (kind == "all" or not ncIsFloor(d)) then ncTrack(d) end
-        end
-        if not nc.boxCons[box] then               -- new parts are caught by event instead of re-walking the folder every second
-            nc.boxCons[box] = box.DescendantAdded:Connect(function(d)
-                if d:IsA("BasePart") and (kind == "all" or not ncIsFloor(d)) then ncTrack(d) end
-            end)
-        end
-    end
-    -- Labs' decorative elevator (LabsFakeElevator): its DoorHitbox, its DoorVisible and everything in its ElevatorDoor model.
-    -- These names are only matched INSIDE it, because the real elevator (Workspace.Elevators.Elevator) has a DoorHitbox and a
-    -- DoorVisible too and keeps its collision.
-    local NC_FAKE_ELEVATOR = "LabsFakeElevator"
-    local NC_FAKE_PARTS = { DoorHitbox = true, DoorVisible = true }
-    local function ncFakeElevator(box)
-        local function consider(d)
-            if NC_FAKE_PARTS[d.Name] and d:IsA("BasePart") then ncTrack(d)
-            elseif d.Name == "ElevatorDoor" and (d:IsA("Model") or d:IsA("Folder")) then ncBox(d, "all") end
-        end
-        for _, d in ipairs(box:GetDescendants()) do pcall(consider, d) end
-        if not nc.boxCons[box] then               -- parts that stream in later; cleaned up by ncStop with the other box connections
-            nc.boxCons[box] = box.DescendantAdded:Connect(function(d) pcall(consider, d) end)
-        end
-    end
-    local function ncMatch(inst)
-        if ncWanted(inst.Name) then
-            if inst:IsA("BasePart") then ncTrack(inst)
-            elseif inst:IsA("Model") or inst:IsA("Folder") then ncBox(inst, "all") end
-        elseif inst.Name == NC_FAKE_ELEVATOR and (inst:IsA("Model") or inst:IsA("Folder")) then
-            ncFakeElevator(inst)
-        elseif nc.walls and inst.Name == "Walls" and (inst:IsA("Model") or inst:IsA("Folder")) then
-            ncBox(inst, "walls")
-        end
-    end
-    local function ncInteresting(name) return ncWanted(name) or name == NC_FAKE_ELEVATOR or (nc.walls and name == "Walls") end
-    local function ncEverything(part)             -- should the Everything rule take this part?
-        if not part.Anchored or part:IsA("Terrain") then return false end      -- only fixed map parts, never physics parts or the terrain
-        if part.Parent == Workspace and part.Name == "Baseplate" then return false end   -- the net far below the map that catches you if you fall
-        local cam = Workspace.CurrentCamera
-        if cam and part:IsDescendantOf(cam) then return false end               -- client-only visuals
-        return not ncInRig(part)                                                -- characters (you, other players, Twisteds) are never touched
-    end
-    local function ncSweepAll(gen)                -- every collidable part in the whole workspace that the Everything rule takes (floors and Stairs are refused by ncTrack)
-        local n = 0
-        for _, d in ipairs(Workspace:GetDescendants()) do
-            if gen and (nc.gen ~= gen or not alive) then return end
-            if d:IsA("BasePart") and d.CanCollide and nc.parts[d] == nil and ncEverything(d) then ncTrack(d) end
-            n += 1
-            if gen and n % 1500 == 0 then task.wait() end
-        end
-    end
-    local function ncAddEverything(d)             -- a part that appears while Everything mode is on
-        if d.CanCollide and ncEverything(d) then ncTrack(d) end
-    end
-    local function ncScan(gen)                -- one pass over what already exists, in slices so it never hitches
-        local n = 0
-        for _, d in ipairs(Workspace:GetDescendants()) do
-            if nc.gen ~= gen or not alive then return end
-            if ncInteresting(d.Name) then pcall(ncMatch, d) end
-            n += 1
-            if n % 4000 == 0 then task.wait() end
-        end
-        if nc.all and nc.gen == gen then pcall(ncSweepAll, gen) end
-    end
-    -- SMART FLOORS: whatever has a flat top level with your feet stays solid (found from where you stand, so it follows you
-    -- between levels and does not care what the parts are named). Everything else follows the normal rules.
-    local NC_BAND_DOWN, NC_BAND_UP = 1.5, 1.0     -- how far below / above your floor level a top surface still counts as floor
-    local NC_RADIUS, NC_RAY = 90, 25
-    local function ncFloorLevel(ch, hrp)          -- Y of the solid surface under you (CanCollide respected), skipping characters
-        local ignore = { ch }
-        local rp = RaycastParams.new()
-        rp.FilterType = Enum.RaycastFilterType.Exclude
-        rp.RespectCanCollide = true
-        for _ = 1, 4 do
-            rp.FilterDescendantsInstances = ignore
-            local hit = Workspace:Raycast(hrp.Position, Vector3.new(0, -NC_RAY, 0), rp)
-            if not hit then return nil end
-            if ncInRig(hit.Instance) then ignore[#ignore + 1] = hit.Instance      -- stood over a Twisted/player: look under it
-            else return hit.Position.Y end
-        end
-        return nil
-    end
-    local function ncTopY(part)                   -- Y of the part's flat top, or nil when it is tilted (ramps, slanted walls)
-        local cf, sz = part.CFrame, part.Size
-        local r, u, l = cf.RightVector, cf.UpVector, cf.LookVector
-        if math.max(math.abs(r.Y), math.abs(u.Y), math.abs(l.Y)) < 0.97 then return nil end
-        local h = math.abs(r.Y) * sz.X + math.abs(u.Y) * sz.Y + math.abs(l.Y) * sz.Z
-        return cf.Position.Y + h / 2
-    end
-    local rampRP = RaycastParams.new()
-    rampRP.FilterType = Enum.RaycastFilterType.Include
-    -- Is this tilted part a ramp I could walk up from where I am? (its sloped surface, 8-55 degrees, passes within a step of my feet here or just ahead.)
-    -- Ramps are tilted, so they have no flat top, and the noclip used to treat them like slanted walls and switch them off: you walked into the ramp instead of up it.
-    local function ncRampWalkable(part, pos, aim, bottom)
-        local pts = { pos }
-        local am = math.sqrt(aim.X * aim.X + aim.Z * aim.Z)
-        if am > 0.1 then
-            pts[2] = Vector3.new(pos.X + aim.X / am * 2.5, pos.Y, pos.Z + aim.Z / am * 2.5)
-            pts[3] = Vector3.new(pos.X + aim.X / am * 5, pos.Y, pos.Z + aim.Z / am * 5)
-        end
-        local cfp, sz = part.CFrame, part.Size
-        local n, c, axis
-        if part:IsA("WedgePart") then
-            n, c = cfp:VectorToWorldSpace(Vector3.new(0, sz.Z, -sz.Y).Unit), cfp.Position      -- the slope passes through the wedge's middle
-        elseif part.ClassName == "Part" then
-            local axes = { cfp.RightVector, cfp.UpVector, cfp.LookVector }
-            local halves = { sz.X / 2, sz.Y / 2, sz.Z / 2 }
-            local bestUp = -2
-            for i = 1, 3 do
-                for _, sgn in ipairs({ 1, -1 }) do
-                    local v = axes[i] * sgn
-                    if v.Y > bestUp then bestUp, n, c, axis = v.Y, v, cfp.Position + v * halves[i], i end
+    local nc = { on = false, parts = {}, orig = {}, cons = {}, loop = {}, cur = nil, stripped = 0, accS = 0, props = { "CanCollide", "CanQuery", "CanTouch" } }
+    function nc.strip(part)          -- disconnect everything the game has listening to this part's collision / query / touch flags
+        if not getconnections then return end
+        for _, prop in ipairs(nc.props) do
+            local ok, list = pcall(function() return getconnections(part:GetPropertyChangedSignal(prop)) end)
+            if ok and type(list) == "table" then
+                for _, c in ipairs(list) do
+                    if pcall(function() c:Disconnect() end) or pcall(function() c:Disable() end) then nc.stripped += 1 end
                 end
             end
         end
-        if n then
-            if n.Y < 0.5 or n.Y > 0.996 then return false end          -- flat, a wall, or too steep to be a ramp
-            for _, p in ipairs(pts) do
-                local y = c.Y - (n.X * (p.X - c.X) + n.Z * (p.Z - c.Z)) / n.Y
-                local lp = cfp:PointToObjectSpace(Vector3.new(p.X, y, p.Z))
-                local okX = axis == 1 or math.abs(lp.X) <= sz.X / 2 + 3
-                local okY = axis == 2 or part:IsA("WedgePart") or math.abs(lp.Y) <= sz.Y / 2 + 1
-                local okZ = axis == 3 or math.abs(lp.Z) <= sz.Z / 2 + 3
-                if okX and okY and okZ and y >= bottom - 2.5 and y <= bottom + 3.5 then return true end
-            end
-            return false
-        end
-        if part.CanQuery then          -- meshes and unions: probe the surface itself
-            rampRP.FilterDescendantsInstances = { part }
-            for _, p in ipairs(pts) do
-                local hit = Workspace:Raycast(Vector3.new(p.X, bottom + 6, p.Z), Vector3.new(0, -12, 0), rampRP)
-                if hit and hit.Normal.Y >= 0.5 and hit.Normal.Y <= 0.996 and hit.Position.Y >= bottom - 2.5 and hit.Position.Y <= bottom + 3.5 then return true end
-            end
-        end
-        return false
     end
-    -- DIAGNOSTICS. Stand against something you can't noclip through and run  getgenv().TSPNoclipWhy()  : it prints what is solid right around you and why the noclip
-    -- left it solid (unanchored, in a rig, a stairs folder, a step-height top, a big low slab, a ramp, CanQuery off and unseen...). Paste the output to the author.
-    nc.why = function()
-        local ch = LP.Character
-        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-        if not hrp then print("[noclip] no character"); return end
-        local cf, size = ch:GetBoundingBox()
-        local bottom = cf.Position.Y - size.Y / 2
-        local hum = ch:FindFirstChildOfClass("Humanoid")
-        local aim = (hum and hum.MoveDirection.Magnitude > 0.1) and hum.MoveDirection or hrp.CFrame.LookVector
-        local tracked, blind = nc.nl.parts, nc.nl.blind
-        local found, order = {}, {}
-        local function add(p) if p and not found[p] then found[p] = true; order[#order + 1] = p end end
-        local rp = RaycastParams.new()
-        rp.FilterType = Enum.RaycastFilterType.Exclude
-        rp.FilterDescendantsInstances = { ch }
-        for _, h in ipairs({ 0.5, 2.5, 4.5 }) do
-            for i = 0, 11 do
-                local a = i * math.pi / 6
-                local hit = Workspace:Raycast(Vector3.new(cf.Position.X, bottom + h, cf.Position.Z), Vector3.new(math.cos(a), 0, math.sin(a)) * 7, rp)
-                if hit then add(hit.Instance) end
-            end
-        end
-        local inBlind = {}
-        for _, p in ipairs(blind) do
-            inBlind[p] = true
-            if p.Parent then
-                local lp, s = p.CFrame:PointToObjectSpace(cf.Position), p.Size
-                if math.abs(lp.X) <= s.X / 2 + 7 and math.abs(lp.Y) <= s.Y / 2 + 7 and math.abs(lp.Z) <= s.Z / 2 + 7 then add(p) end
-            end
-        end
-        print(string.format("[noclip] ---- %d parts around %s, feet y=%.1f ----", #order, tostring(cf.Position), bottom))
-        for _, p in ipairs(order) do
-            local why
-            if not p.CanCollide then
-                why = tracked[p] and "switched off by the noclip (fine)" or "CanCollide is false (not solid: the game made it so, or an earlier pass did)"
-            elseif not p.Anchored then why = "UNANCHORED: the noclip only handles anchored parts"
-            elseif ncInRig(p) then why = "inside a Model with a Humanoid (treated as a character)"
-            elseif ncInStairs(p) then why = "inside a 'Stairs' folder/model (kept solid on purpose)"
-            else
-                local topY = ncTopY(p)
-                local c, s = p.CFrame, p.Size
-                local r, u, l = c.RightVector, c.UpVector, c.LookVector
-                local ex = math.abs(r.X) * s.X + math.abs(u.X) * s.Y + math.abs(l.X) * s.Z
-                local ez = math.abs(r.Z) * s.X + math.abs(u.Z) * s.Y + math.abs(l.Z) * s.Z
-                if topY and topY >= bottom - 1.5 and topY <= bottom + 1.6 and not p:FindFirstAncestor("Walls") and math.max(ex, ez) <= 16 then
-                    why = string.format("step-height top (%.1f above my feet, footprint %.0fx%.0f): kept solid to walk on", topY - bottom, ex, ez)
-                elseif topY and topY <= bottom + 6 and ex >= 8 and ez >= 8 and (function() local ay, by_, cy = math.abs(r.Y), math.abs(u.Y), math.abs(l.Y); local fa, fb, ft; if ay >= by_ and ay >= cy then fa, fb, ft = s.Y, s.Z, s.X elseif by_ >= ay and by_ >= cy then fa, fb, ft = s.X, s.Z, s.Y else fa, fb, ft = s.X, s.Y, s.Z end; return fa >= 8 and fb >= 8 and (ft <= 3.5 or (fa >= 16 and fb >= 16)) end)() then
-                    why = string.format("big low slab (top %.1f above my feet, footprint %.0fx%.0f): kept solid as floor", topY - bottom, ex, ez)
-                elseif ncRampWalkable(p, cf.Position, aim, bottom) then why = "a ramp I can walk up from here: kept solid"
-                elseif not p.CanQuery and not inBlind[p] then why = "CanQuery is OFF and it is not in the blind-part list (not swept yet, or filtered)"
-                else why = "NOT excluded by any rule: it should be switched off when I am inside its box (tracked=" .. tostring(tracked[p] == true) .. ")" end
-            end
-            print(string.format("[noclip] %s | %s | cc=%s q=%s a=%s | size=(%.1f,%.1f,%.1f) | %s", p:GetFullName():gsub("^Workspace%.", ""), p.ClassName,
-                tostring(p.CanCollide), tostring(p.CanQuery), tostring(p.Anchored), p.Size.X, p.Size.Y, p.Size.Z, why))
-        end
-    end
-    (getgenv and getgenv() or _G).TSPNoclipWhy = function() local ok, e = pcall(nc.why); if not ok then warn("[noclip] diagnostics failed: " .. tostring(e)) end end
-    local function ncNameKeep(part)
-        local n, pn = part.Name:lower(), part.Parent and part.Parent.Name:lower() or ""
-        for _, k in ipairs(NC_KEEP) do
-            if n:find(k, 1, true) or pn:find(k, 1, true) then return true end
-        end
-        return false
-    end
-    local function ncUpdateKeep()
-        local ch = LP.Character
-        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-        if not hrp then return end
-        local level = ncFloorLevel(ch, hrp)
-        if not level then return end                      -- nothing under you right now: keep the previous floor set
-        local op = OverlapParams.new()
-        op.FilterType = Enum.RaycastFilterType.Exclude
-        op.FilterDescendantsInstances = { ch }
-        local new = {}
-        for _, p in ipairs(Workspace:GetPartBoundsInBox(CFrame.new(hrp.Position), Vector3.new(NC_RADIUS * 2, 80, NC_RADIUS * 2), op)) do
-            if p:IsA("BasePart") and (p.CanCollide or nc.parts[p] ~= nil) and ncEverything(p) and not ncInStairs(p) then
-                local top = ncTopY(p)
-                if ncNameKeep(p) or (top and top >= level - NC_BAND_DOWN and top <= level + NC_BAND_UP) then new[p] = true end
-            end
-        end
-        for p in pairs(nc.keep) do                         -- left the floor band: back to noclip
-            if not new[p] then nc.keep[p] = nil; if p.Parent then pcall(ncTrack, p) end end
-        end
-        for p in pairs(new) do                             -- entered the floor band: make solid again if we had switched it off
-            if not nc.keep[p] then
-                nc.keep[p] = true
-                local was = nc.parts[p]
-                if was ~= nil then nc.parts[p] = nil; pcall(function() p.CanCollide = was end) end
-            end
-        end
-    end
-    ------------------------------------------------------------------
-    -- LOCAL NOCLIP (the default). Your own collision is never touched. Instead, every frame, only the fixed map parts that are actually around
-    -- your body (above step height, so floors, stairs and curbs stay solid and you do not fall) have their CanCollide switched off, and each one is
-    -- switched back on as soon as you are clear of it. No name lists, no whole-map sweeps, nothing to flicker, and doors, invisible walls, props and
-    -- machines are all handled the same way because the rule is where they are, not what they are called.
-    --   * region: your body from NL_STEP (half a stud) above your feet to just above your head, a little wider than you, stretched ahead of you by your speed
-    --   * the part directly under your feet is never switched off, so a floor that is part of a bigger piece does not drop you
-    ------------------------------------------------------------------
-    nc.legacy = false
-    nc.nl = { parts = {}, con = nil, STEP = 0.5, blind = {}, blindGen = 0, tilted = {} }      -- kept inside nc: the main chunk is out of local variable slots
     function nc.body()       -- the model you are actually moving: your Toon, or your Spectator Ghost once you are out (then Character sits outside the game, parentless)
         local ch = LP.Character
         if ch and ch.Parent then return ch end
@@ -3466,309 +3183,94 @@ do
         if g and g:FindFirstChild("HumanoidRootPart") then return g end
         return ch
     end
-    function nc.localStop()
-        local nl = nc.nl
-        nl.blindGen = (nl.blindGen or 0) + 1        -- stops the sweep for parts the queries can't see (see localStart)
-        if nl.con then pcall(function() nl.con:Disconnect() end); nl.con = nil end
-        if nl.pre then pcall(function() nl.pre:Disconnect() end); nl.pre = nil end
-        for part, was in pairs(nl.parts) do
+    function nc.add(part)
+        if nc.parts[part] then return end
+        nc.parts[part] = true
+        nc.orig[part] = part.CanCollide
+        nc.strip(part)                 -- listeners first, then the change
+    end
+    function nc.release()            -- give back the original collision and let go of the body
+        for _, c in ipairs(nc.cons) do pcall(function() c:Disconnect() end) end
+        table.clear(nc.cons)
+        for part, was in pairs(nc.orig) do
             if part.Parent then pcall(function() part.CanCollide = was end) end
         end
-        table.clear(nl.parts)
+        table.clear(nc.parts); table.clear(nc.orig)
+        nc.cur = nil
     end
-    function nc.localStart()
-        nc.localStop()
-        local nl, NL_STEP = nc.nl, nc.nl.STEP
-        -- Some solid parts have CanQuery switched off (columns, the giant doors of Labs' fake elevator, some wall pieces). Box queries and raycasts never
-        -- return those, so the region and the probes below can't see them, and they stay solid. A slow sweep of the room and the elevator collects them,
-        -- and the loop checks them by plain geometry (nl.blind) instead.
-        local blindGen = (nl.blindGen or 0) + 1
-        nl.blindGen = blindGen
-        task.spawn(function()
-            while alive and nl.blindGen == blindGen do
-                local list, n = {}, 0
-                for _, root in ipairs({ Workspace:FindFirstChild("CurrentRoom"), Workspace:FindFirstChild("Elevators") }) do
-                    if root then
-                        for _, d in ipairs(root:GetDescendants()) do
-                            if d:IsA("BasePart") and d.Anchored and d.CanCollide and not d.CanQuery and not ncInStairs(d) and not ncInRig(d) then list[#list + 1] = d end
-                            n += 1
-                            if n % 2500 == 0 then task.wait() end
-                        end
-                    end
-                end
-                if nl.blindGen ~= blindGen then return end
-                nl.blind = list
-                for _ = 1, 15 do
-                    task.wait(0.1)
-                    if nl.blindGen ~= blindGen then return end
-                end
-            end
+    function nc.bind(body)
+        nc.release()
+        nc.cur = body
+        if not body then return end
+        for _, d in ipairs(body:GetDescendants()) do
+            if d:IsA("BasePart") then nc.add(d) end
+        end
+        nc.cons[1] = body.DescendantAdded:Connect(function(d)
+            if d:IsA("BasePart") then pcall(nc.add, d); pcall(function() d.CanCollide = false end) end
         end)
-        local op = OverlapParams.new()
-        op.FilterType = Enum.RaycastFilterType.Exclude
-        op.MaxParts = 300
-        local rp = RaycastParams.new()
-        rp.FilterType = Enum.RaycastFilterType.Exclude
-        rp.RespectCanCollide = true
-        rp.IgnoreWater = true
-        local walkRP = RaycastParams.new()          -- sees ONLY the parts this noclip switched off (CanCollide ignored): to give back a step it wrongly removed
-        walkRP.FilterType = Enum.RaycastFilterType.Include
-        walkRP.IgnoreWater = true
-        walkRP.RespectCanCollide = false
-        nl.con = RunService.Stepped:Connect(function(_, dt)      -- before the physics step, so a part is off before you can hit it
-            if not alive then return end
-            dt = math.clamp(tonumber(dt) or 1 / 60, 0.001, 0.25)
-            local ch = nc.body()
-            local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-            if not hrp then return end
-            pcall(function()
-                local cf, size = ch:GetBoundingBox()
-                local bottom, top = cf.Position.Y - size.Y / 2, cf.Position.Y + size.Y / 2
-                -- a Spectator Ghost is just a small root part with the Humanoid's hip height under it, so its box stops well above its real feet
-                local hum0 = ch:FindFirstChildOfClass("Humanoid")
-                if hum0 then bottom = math.min(bottom, hrp.Position.Y - hrp.Size.Y / 2 - hum0.HipHeight) end
-                local vel = hrp.AssemblyLinearVelocity
-                -- a few frames ahead (further at a low frame rate: the physics takes several steps between two passes of this, so 0.1 s was too short and you hit the wall first)
-                local look = math.clamp(dt * 2.5, 0.1, 0.4)
-                local lx, lz = vel.X * look, vel.Z * look
-                local half = math.max(size.X, size.Z) / 2
-                local cam = Workspace.CurrentCamera
-                op.FilterDescendantsInstances = cam and { ch, cam } or { ch }
-                rp.FilterDescendantsInstances = { ch }
-                -- what is holding you up: never switch that one off
-                local hit = Workspace:Raycast(Vector3.new(cf.Position.X, bottom + 1, cf.Position.Z), Vector3.new(0, -5, 0), rp)
-                local support = hit and hit.Instance
-                -- WALKABLE GROUND: whatever could hold you up over the next few studs (stair treads, landings, ledges up to a step high) is never switched off,
-                -- whatever its size or shape. The tread rules below only protect parts up to 16 studs wide, so a wide, shallow tread was removed ahead of you and
-                -- you fell through the stairs. A tread this already switched off is given back as soon as it is under or just ahead of your feet.
-                local walk = {}
-                -- only ground you can really stand on / step onto counts as walkable: surfaces up to 1.6 studs above your feet, and nothing above floor level
-                -- inside a Walls folder. The old rule protected ANY surface up to 1.9 studs up, so the low base of a wall stayed solid (or was handed straight
-                -- back after being switched off) and you kept running into it.
-                local function walkable(h)
-                    local y = h.Position.Y
-                    if y > bottom + 1.6 then return false end
-                    if y > bottom + 0.6 and h.Instance:FindFirstAncestor("Walls") then return false end
-                    return true
-                end
-                do
-                    local wdirs = {}
-                    local v2 = Vector3.new(vel.X, 0, vel.Z)
-                    if v2.Magnitude > 1 then wdirs[#wdirs + 1] = v2.Unit end
-                    local hm = ch:FindFirstChildOfClass("Humanoid")
-                    if hm and hm.MoveDirection.Magnitude > 0.1 then wdirs[#wdirs + 1] = hm.MoveDirection.Unit end
-                    local pts = { cf.Position }
-                    for _, d in ipairs(wdirs) do
-                        local side = Vector3.new(-d.Z, 0, d.X) * (half * 0.8)
-                        for _, k in ipairs({ 1.5, 3, 4.5 }) do
-                            local c0 = cf.Position + d * k
-                            pts[#pts + 1] = c0; pts[#pts + 1] = c0 + side; pts[#pts + 1] = c0 - side
-                        end
-                    end
-                    local tracked = {}
-                    for part in pairs(nl.parts) do if part.Parent then tracked[#tracked + 1] = part end end
-                    if #tracked > 0 then walkRP.FilterDescendantsInstances = tracked end
-                    for _, pt in ipairs(pts) do
-                        local o = Vector3.new(pt.X, bottom + 1.9, pt.Z)
-                        local h1 = Workspace:Raycast(o, Vector3.new(0, -5, 0), rp)
-                        if h1 and h1.Normal.Y > 0.5 and walkable(h1) then walk[h1.Instance] = true end
-                        if #tracked > 0 then
-                            local h2 = Workspace:Raycast(o, Vector3.new(0, -5, 0), walkRP)
-                            if h2 and h2.Normal.Y > 0.5 and walkable(h2) then
-                                local ph = h2.Instance
-                                walk[ph] = true
-                                if nl.parts[ph] then nl.parts[ph] = nil; nl.tilted[ph] = nil; ph.CanCollide = true end
-                            end
-                        end
-                    end
-                end
-                -- 1) switch off what is around your body
-                local y0 = bottom + NL_STEP
-                local y1 = math.max(top, y0 + 1.5) + 0.5
-                local rsz = Vector3.new(half * 2 + 2 + math.abs(lx), y1 - y0, half * 2 + 2 + math.abs(lz))
-                local function consider(part)
-                    if part ~= support and not walk[part] and part.Anchored and part.CanCollide and nl.parts[part] == nil and not part:IsA("Terrain") and not ncInRig(part) then
-                        -- stair treads and low ledges (a flat top up to 1.6 studs above your feet, a footprint of 16 studs or less, not part of a Walls
-                        -- folder and not one of the game's own NoClip / InvisBlock style colliders) and big floor slabs (see below) stay solid, so going up stairs never loses the ground
-                        -- under you for a frame; wall bases, long strips and props such as trash cans (a NoClip part 2.6 studs tall) do not
-                        local topY = ncTopY(part)
-                        local tread = false
-                        if topY and not NC_NAMES[part.Name] then
-                            local c, s = part.CFrame, part.Size
-                            local r, u, l = c.RightVector, c.UpVector, c.LookVector
-                            local ex = math.abs(r.X) * s.X + math.abs(u.X) * s.Y + math.abs(l.X) * s.Z
-                            local ez = math.abs(r.Z) * s.X + math.abs(u.Z) * s.Y + math.abs(l.Z) * s.Z
-                            if topY >= bottom - 1.5 and topY <= bottom + 1.6 and not part:FindFirstAncestor("Walls") then
-                                tread = math.max(ex, ez) <= 16
-                            end
-                            -- a floor you could end up standing on: a big flat slab (8+ studs both ways) whose top is at most 6 studs above your feet.
-                            -- This is the landing at the top of a staircase: while you are still on the steps its top is above your feet, and switching it
-                            -- off would drop you through it when you got there. It is protected wherever it sits (Walls folders included); walls are thin
-                            -- in one direction, so they never qualify.
-                            -- ex/ez above are the bounding box, which is large for a THIN WALL running at an angle (TheCenter is full of them): the real footprint must be big too,
-                            -- and it must be floor-like: thin (3.5 or less), or huge (16+ both ways). A chunky 8x8x5 spool or a shelf lying on its side is an object, not a floor
-                            local ay, by_, cy = math.abs(r.Y), math.abs(u.Y), math.abs(l.Y)
-                            local fa, fb, ft      -- the REAL footprint (ft = how thick it is): the two sizes along the flat top (the bounding box above is huge for a thin wall running at an angle)
-                            if ay >= by_ and ay >= cy then fa, fb, ft = s.Y, s.Z, s.X elseif by_ >= ay and by_ >= cy then fa, fb, ft = s.X, s.Z, s.Y else fa, fb, ft = s.X, s.Y, s.Z end
-                            if not tread and topY <= bottom + 6 and ex >= 8 and ez >= 8 and fa >= 8 and fb >= 8 and (ft <= 3.5 or (fa >= 16 and fb >= 16)) then tread = true end
-                        end
-                        local pcf = part.CFrame
-                        if not topY or math.max(math.abs(pcf.RightVector.Y), math.abs(pcf.UpVector.Y), math.abs(pcf.LookVector.Y)) < 0.9985 then       -- tilted at all (a steep ramp or a gentle one): a ramp I can walk up stays solid
-                            local hh = ch:FindFirstChildOfClass("Humanoid")
-                            local aimV = (hh and hh.MoveDirection.Magnitude > 0.1) and hh.MoveDirection or hrp.CFrame.LookVector
-                            if ncRampWalkable(part, cf.Position, aimV, bottom) then tread = true end
-                        end
-                        if not (tread or ncInStairs(part)) then
-                            nl.parts[part] = true
-                            if not topY or math.max(math.abs(pcf.RightVector.Y), math.abs(pcf.UpVector.Y), math.abs(pcf.LookVector.Y)) < 0.9985 then nl.tilted[part] = true end
-                            part.CanCollide = false
-                        end
-                    end
-                end
-                for _, part in ipairs(Workspace:GetPartBoundsInBox(CFrame.new(cf.Position.X + lx * 0.5, (y0 + y1) / 2, cf.Position.Z + lz * 0.5), rsz, op)) do
-                    if not pcall(consider, part) then nl.errors = (nl.errors or 0) + 1 end      -- one odd part never stops the rest
-                end
-                -- a second, independent catch: short probes from your body in the direction you are heading and facing. Whatever is solid right
-                -- there is switched off too, even if the region above somehow missed it.
-                local hum = ch:FindFirstChildOfClass("Humanoid")
-                local dirs = { hrp.CFrame.LookVector }
-                if hum and hum.MoveDirection.Magnitude > 0.1 then dirs[#dirs + 1] = hum.MoveDirection end
-                if Vector3.new(vel.X, 0, vel.Z).Magnitude > 1 then dirs[#dirs + 1] = Vector3.new(vel.X, 0, vel.Z).Unit end
-                for _, d in ipairs(dirs) do
-                    for _, hgt in ipairs({ 0.8, 2.2, 4 }) do
-                        local pr = Workspace:Raycast(Vector3.new(cf.Position.X, bottom + hgt, cf.Position.Z), d * (half + 2.5), rp)
-                        if pr then pcall(consider, pr.Instance) end
-                    end
-                end
-                -- the parts the queries can't see: when your body is inside one's box (grown by a margin), the same rules as above decide
-                do
-                    local m = half + 1.5 + math.max(math.abs(lx), math.abs(lz))
-                    local halfH0 = (top - bottom) / 2
-                    for _, part in ipairs(nl.blind) do
-                        if part.Parent and part.CanCollide and nl.parts[part] == nil then
-                            local lp = part.CFrame:PointToObjectSpace(cf.Position)
-                            local s = part.Size
-                            if math.abs(lp.X) <= s.X / 2 + m and math.abs(lp.Y) <= s.Y / 2 + m + halfH0 and math.abs(lp.Z) <= s.Z / 2 + m then
-                                if not pcall(consider, part) then nl.errors = (nl.errors or 0) + 1 end
-                            end
-                        end
-                    end
-                end
-                -- 2) keep them off while you are near them (the game turning collision back on is undone), and give back the ones you have left behind.
-                -- "Near" is plain geometry (your centre against the part's own box, grown by a margin), NOT another box query: once a part is switched
-                -- off the query stops returning it, which used to make this step think you had left it and switch it straight back on.
-                local margin = half + 2.5 + math.max(math.abs(lx), math.abs(lz))
-                local halfH = (top - bottom) / 2
-                local hh2 = ch:FindFirstChildOfClass("Humanoid")
-                local rampAim = (hh2 and hh2.MoveDirection.Magnitude > 0.1) and hh2.MoveDirection or hrp.CFrame.LookVector
-                for part in pairs(nl.parts) do
-                    if part.Parent == nil then nl.parts[part] = nil; nl.tilted[part] = nil
-                    elseif nl.tilted[part] and ncRampWalkable(part, cf.Position, rampAim, bottom) then
-                        -- it was switched off when I touched it from a spot where it was not a ramp I could walk up (the side, the top...); now it is: solid again
-                        nl.parts[part] = nil; nl.tilted[part] = nil; part.CanCollide = true
-                    else
-                        local lp = part.CFrame:PointToObjectSpace(cf.Position)
-                        local s = part.Size
-                        if math.abs(lp.X) <= s.X / 2 + margin and math.abs(lp.Y) <= s.Y / 2 + margin + halfH and math.abs(lp.Z) <= s.Z / 2 + margin then
-                            if part.CanCollide then part.CanCollide = false end
-                        else
-                            nl.parts[part] = nil; nl.tilted[part] = nil; part.CanCollide = true
-                        end
-                    end
-                end
-            end)
-        end)
-        -- A second pass right before the physics step: if anything (the game, another script) switched a part back on after the pass above, it is off
-        -- again before it can stop you. nl.fights counts how often that happened.
-        local pre = RunService.PreSimulation
-        if pre then
-            nl.pre = pre:Connect(function()
-                if not alive then return end
-                for part in pairs(nl.parts) do
-                    if part.Parent and part.CanCollide then part.CanCollide = false; nl.fights = (nl.fights or 0) + 1 end
-                end
-            end)
+    end
+    function nc.step()
+        if not alive then return end
+        local b = nc.body()
+        if b ~= nc.cur then nc.bind(b) end
+        for part in pairs(nc.parts) do
+            if part.Parent == nil then nc.parts[part] = nil; nc.orig[part] = nil
+            elseif part.CanCollide then part.CanCollide = false end
         end
     end
-    local function ncStart()
-        if not nc.legacy then nc.localStart(); return end
-        nc.gen += 1
-        local gen = nc.gen
-        nc.conns[1] = Workspace.DescendantAdded:Connect(function(d)
-            if ncInteresting(d.Name) then pcall(ncMatch, d) end
-            if nc.all and d:IsA("BasePart") then pcall(ncAddEverything, d) end
+    function nc.pre()                -- right before the physics step: the Humanoid turns its root part and torso back solid on its own
+        if not alive then return end
+        for part in pairs(nc.parts) do
+            if part.CanCollide then part.CanCollide = false end
+        end
+    end
+    function nc.stop()
+        for _, c in ipairs(nc.loop) do pcall(function() c:Disconnect() end) end
+        table.clear(nc.loop)
+        nc.release()
+    end
+    function nc.start()
+        nc.stop()
+        nc.loop[#nc.loop + 1] = RunService.Stepped:Connect(function() pcall(nc.step) end)
+        if RunService.PreSimulation then nc.loop[#nc.loop + 1] = RunService.PreSimulation:Connect(function() pcall(nc.pre) end) end
+        nc.loop[#nc.loop + 1] = RunService.Heartbeat:Connect(function(dt)
+            nc.accS += dt
+            if nc.accS >= 0.5 then
+                nc.accS = 0
+                for part in pairs(nc.parts) do nc.strip(part) end
+            end
         end)
-        if nc.smart and nc.all then pcall(ncUpdateKeep) end        -- floors first, so nothing is switched off under your feet
-        task.spawn(ncScan, gen)
-        nc.conns[2] = RunService.Heartbeat:Connect(function(dt)
-            nc.accP += dt; nc.accB += dt; nc.accR += dt; nc.accK += dt
-            if nc.smart and nc.all and nc.accK >= 0.15 then nc.accK = 0; pcall(ncUpdateKeep) end
-            if nc.all and nc.accR >= 1.5 and not nc.sweeping then       -- parts that turned solid or showed up since; sliced over several frames so it never hitches
-                nc.accR, nc.sweeping = 0, true
-                local g = nc.gen
-                task.spawn(function() pcall(ncSweepAll, g); nc.sweeping = false end)
-            end
-            if nc.accP >= 0.25 then                                  -- keep tracked parts off
-                nc.accP = 0
-                for part in pairs(nc.parts) do
-                    if part.Parent == nil then nc.parts[part] = nil
-                    elseif part.CanCollide and not nc.keep[part] then part.CanCollide = false end
-                end
-            end
-            if nc.accB >= 5 then                                     -- slow safety net (new parts are mostly caught by box.DescendantAdded)
-                nc.accB = 0
-                for box, kind in pairs(nc.boxes) do
-                    if box.Parent == nil then
-                        nc.boxes[box] = nil
-                        local bc = nc.boxCons[box]
-                        if bc then pcall(function() bc:Disconnect() end); nc.boxCons[box] = nil end
-                    else
-                        for _, d in ipairs(box:GetDescendants()) do
-                            if d:IsA("BasePart") and nc.parts[d] == nil and (kind == "all" or not ncIsFloor(d)) then ncTrack(d) end
-                        end
+        pcall(nc.step)
+    end
+    -- DIAGNOSTICS. Run  getgenv().TSPNoclipWhy()  : it lists your body parts, their collision, and how many game listeners are still attached to each.
+    nc.why = function()
+        local b = nc.body()
+        if not b then print("[noclip] no character"); return end
+        print(string.format("[noclip] on=%s | getconnections=%s | listeners disconnected so far=%d | body=%s", tostring(nc.on), tostring(getconnections ~= nil), nc.stripped, b:GetFullName()))
+        for _, d in ipairs(b:GetDescendants()) do
+            if d:IsA("BasePart") then
+                local left = {}
+                if getconnections then
+                    for _, prop in ipairs(nc.props) do
+                        local ok, list = pcall(function() return getconnections(d:GetPropertyChangedSignal(prop)) end)
+                        left[#left + 1] = prop .. "=" .. ((ok and type(list) == "table") and #list or "?")
                     end
                 end
+                print(string.format("[noclip] %s | CanCollide=%s | tracked=%s | listeners left: %s", d.Name, tostring(d.CanCollide), tostring(nc.parts[d] == true), table.concat(left, " ")))
             end
-        end)
-    end
-    local function ncStop()
-        nc.localStop()
-        nc.gen += 1
-        for _, c in ipairs(nc.conns) do pcall(function() c:Disconnect() end) end
-        table.clear(nc.conns)
-        for _, bc in pairs(nc.boxCons) do pcall(function() bc:Disconnect() end) end
-        table.clear(nc.boxCons)
-        for part, was in pairs(nc.parts) do
-            if part.Parent then pcall(function() part.CanCollide = was end) end
         end
-        table.clear(nc.parts); table.clear(nc.boxes); table.clear(nc.keep)
     end
-    local function ncRestart() if nc.on then ncStop(); ncStart() end end
+    (getgenv and getgenv() or _G).TSPNoclipWhy = function() local ok, e = pcall(nc.why); if not ok then warn("[noclip] diagnostics failed: " .. tostring(e)) end end
     function SP.setNoclip(on)
         on = on and true or false
         if on == nc.on then return end
         nc.on = on
-        if on then ncStart() else ncStop() end
+        if on then nc.start() else nc.stop() end
     end
-    function SP.setNoclipWalls(v) v = v and true or false; if v ~= nc.walls then nc.walls = v; ncRestart() end end
-    function SP.setNoclipAll(v) v = v and true or false; if v ~= nc.all then nc.all = v; ncRestart() end end
-    function SP.noclipAll() return nc.all end
-    function SP.setNoclipSmart(v) v = v and true or false; if v ~= nc.smart then nc.smart = v; ncRestart() end end
-    function SP.noclipSmart() return nc.smart end
-    function SP.setNoclipNames(txt)             -- comma separated extra names, exact match
-        local set = {}
-        for name in tostring(txt or ""):gmatch("[^,]+") do
-            name = name:match("^%s*(.-)%s*$")
-            if name ~= "" then set[name] = true end
-        end
-        nc.extra = set
-        ncRestart()
-    end
-    function SP.setNoclipLegacy(v) v = v and true or false; if v ~= nc.legacy then nc.legacy = v; ncRestart() end end
-    function SP.noclipLegacy() return nc.legacy end
     function SP.noclipOn() return nc.on end
-    function SP.noclipWalls() return nc.walls end
-    function SP.noclipCount() local n = 0; for _ in pairs(nc.parts) do n += 1 end; for _ in pairs(nc.nl.parts) do n += 1 end; return n end
+    function SP.noclipCount() local n = 0; for _ in pairs(nc.parts) do n += 1 end; return n end
+    function SP.noclipStripped() return nc.stripped end
+    function SP.noclipProtected() return getconnections ~= nil end
 
     ------------------------------------------------------------------
     -- FAKE BLACKOUT (World tab). Copies what a real blackout does, read from a live one:
@@ -9984,7 +9486,6 @@ UI.hints = {
     ["Ability Animations Follow Speed"] = "Ability animations match your speed while you move, or your decode speed while you extract.",
     ["Local Only Animation Speed"] = "Only your screen gets the faster or slower animations. Other players keep seeing the game's normal animation speed, which avoids choppy extraction on their end. Off by default.",
     ["Fullbright"] = "See everything. Raises the ambient light, removes shadows and fog.",
-    ["Everything Except Floors"] = "Noclip turns off collision for every fixed part in the game, except floors, Stairs and characters.",
     ["Adblocker"] = "Blocks Twisted Vee's popups so they never show up. Her slowness still applies.",
     ["Hide Ichor Splats"] = "Hides the ink that covers your screen when you step in an Ichor puddle.",
     ["Fullbright Brightness"] = "How bright the ambient light is while Fullbright is on.",
@@ -9995,10 +9496,7 @@ UI.hints = {
     ["Run Speed (Units Added)/Odd Floors"] = "Extra run speed, odd floors only.",
     ["Run Speed (Units Added)/Even Floors"] = "Extra run speed, even floors only.",
     -- World
-    ["Noclip"] = "Walk through walls. Only map parts around your body are switched off, and floors stay solid, so you won't fall out of the map. Your own collision is never touched.",
-    ["Legacy Whole-Map Method"] = "The old method: switches off collision for the whole map by name and by rule instead of only around you. The options below only apply to it.",
-    ["Include Walls Folders (Keeps Floors)"] = "Also opens up everything inside the Walls folders.",
-    ["Extra Names (Comma Separated)"] = "Extra things to turn non-solid. Press Enter to apply.",
+    ["Noclip"] = "Walk through walls. Turns off collision on your own body, after disconnecting the game's CanCollide, CanQuery and CanTouch listeners on it. You still stand on floors, and everything goes back to normal when you turn it off.",
     -- Automation
     ["Default Machines"] = "Taps the standard skill check for you.",
     ["Circle Machines"] = "Handles the circle skill check for you.",
@@ -11660,7 +11158,6 @@ end
 end
 --#endregion page-appearance
 --#region page-world
-local worldNames = ""     -- what is typed in the World tab's "Extra Names" box
 -- game GUI tweaks (things drawn on your screen, rather than things in the map)
 local function buildScreenPage()
     return {
@@ -11684,18 +11181,11 @@ end
 local function buildWorldPage()
     return {
         { title = "Noclip", controls = {
-            { t = "text", text = "Noclip here works on the map, not on you. With Everything Except Floors on (the default), it turns off collision for walls, props, machines and doors all over the map, not just the room you're in (the elevator too). Floors and stairs stay solid, and so do all characters (you, other players and Twisteds), so you won't fall through the world. The fake elevator in Labs gets turned off too, but the real one is left alone. Smart Floors (needs Everything Except Floors) also keeps solid any flat surface level with your feet, even if the game gave it a weird name. It finds them from where you stand, so it follows you between levels. Everything goes back to normal when you turn it off, and it starts off unless a config you load turns it on."},
+            { t = "text", text = "Noclip works on your own body (your Toon, or your Spectator Ghost once you are out): walls, doors, props and machines stop blocking you, and you still stand on floors because the Humanoid holds you up on its own. Before it changes anything it uses getconnections to disconnect the game's listeners on your body parts' CanCollide, CanQuery and CanTouch, so nothing flips collision back or notices it, and it keeps doing that for parts the game adds later. Everything goes back to normal when you turn it off. It starts off unless a config you load turns it on." },
             { t = "toggle", text = "Noclip", get = function() return SP.noclipOn() end,
-                set = function(v) SP.setNoclip(v); toast(v and "Noclip on." or "Noclip off, collisions restored.", "info") end },
-            { t = "toggle", text = "Legacy Whole-Map Method", get = function() return SP.noclipLegacy() end, set = function(v) SP.setNoclipLegacy(v) end },
-            { t = "toggle", text = "Everything Except Floors", get = function() return SP.noclipAll() end, set = function(v) SP.setNoclipAll(v) end },
-            { t = "toggle", text = "Smart Floors (Keep Whatever Is At Your Feet)", get = function() return SP.noclipSmart() end, set = function(v) SP.setNoclipSmart(v) end },
-            { t = "toggle", text = "Include Walls Folders (Keeps Floors)", get = function() return SP.noclipWalls() end,
-                set = function(v) SP.setNoclipWalls(v) end },
-            { t = "input", text = "Extra Names (Comma Separated)", placeholder = "e.g. Wall, WindowFrame", get = function() return worldNames end,
-                set = function(txt, enter) worldNames = tostring(txt or ""); if enter then SP.setNoclipNames(worldNames) end end },
-            { t = "text", text = "Extra Names turns off collision for anything with exactly that name, floors included, so maybe don't type Floor unless you enjoy falling. Press Enter in the box to apply it."},
-            { t = "readout", text = "Parts Affected", get = function() return tostring(SP.noclipCount()) end },
+                set = function(v) SP.setNoclip(v); toast(v and (SP.noclipProtected() and "Noclip on." or "Noclip on, but this executor has no getconnections, so the game's own listeners stay attached.") or "Noclip off, collisions restored.", "info") end },
+            { t = "readout", text = "Body Parts Affected", get = function() return tostring(SP.noclipCount()) end },
+            { t = "readout", text = "Game Listeners Disconnected", get = function() return SP.noclipProtected() and tostring(SP.noclipStripped()) or "No getconnections" end },
         } },
         { title = "Fullbright", controls = {
             { t = "text", text = "Lights up the whole map: raises the ambient light, turns shadows off and pushes the fog so far back you'll never see it. The room's own lights aren't touched, everything just gets easy to see. Turning it off puts back whatever the game had."},
@@ -12166,13 +11656,9 @@ Twisted's Kill Radius: triggers when any Twisted is within its own kill radius p
 end
 
 Features.world = {
-    serialize = function() return { Walls = SP.noclipWalls(), NoclipEverything = SP.noclipAll(), Legacy = SP.noclipLegacy(), Names = worldNames, FullbrightLevel = SP.fullbrightLevel() } end,        -- the Noclip and Fullbright switches are saved by the "switches" entry
+    serialize = function() return { FullbrightLevel = SP.fullbrightLevel() } end,        -- the Noclip and Fullbright switches are saved by the "switches" entry
     apply = function(data)
         if type(data) ~= "table" then return end
-        if type(data.Legacy) == "boolean" then SP.setNoclipLegacy(data.Legacy) end
-        if type(data.Walls) == "boolean" then SP.setNoclipWalls(data.Walls) end
-        if type(data.NoclipEverything) == "boolean" then SP.setNoclipAll(data.NoclipEverything) end
-        if type(data.Names) == "string" then worldNames = data.Names; SP.setNoclipNames(worldNames) end
         if type(data.FullbrightLevel) == "number" then SP.setFullbrightLevel(data.FullbrightLevel) end
     end,
 }
