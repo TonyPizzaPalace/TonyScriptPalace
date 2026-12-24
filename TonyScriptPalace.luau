@@ -3274,7 +3274,7 @@ do
     do
         -- POWER BOXES (Rewire experiment). The game opens a panel for a power box with a "PowerBoxes" Signal event ("Open", payload) and the panel is a wire-routing grid:
         -- connect every pair of terminals with a path of neighbouring cells (no crossing, not through the red / blocked cells). The client reports each finished wire to
-        -- the server with  RemoteEvent:FireServer("PowerBoxWire", session, pair, cells)  (the same RemoteEvent the Unstuck button uses). So the puzzle is solved here and the
+        -- the server with  RemoteEvent:FireServer("PowerBoxWire", session, nil, { pair = i, cells = cells })  (the same RemoteEvent the Unstuck button uses). So the puzzle is solved here and the
         -- wires are sent straight away, instead of dragging them by hand. Modes: "Instant" (a moment after the panel opens, every wire at once) and "Auto" (paced
         -- like somebody doing it: a short wait, then one wire about every half second). "Off" does nothing.
         -- This was written from the game's client code, not from a live Rewire floor, so everything it assumes about the payload is checked, and when something does not
@@ -3410,8 +3410,9 @@ do
                 for _, p in ipairs(P.todo) do
                     local cells = {}
                     for k, c in ipairs(paths[p.i]) do cells[k] = c + P.base end
-                    send("PowerBoxWire", P.session, p.i, cells)
-                    task.wait(instant and 0.03 or 0.5)
+                    local perCell = type(data.tuning) == "table" and tonumber(data.tuning.secondsPerCell) or 0.06
+                    task.wait(math.max(instant and 0 or 0.5, #cells * perCell + 0.05))   -- never faster than the wire could be drawn
+                    send("PowerBoxWire", P.session, nil, { pair = p.i, cells = cells })
                 end
                 PB.handled += 1; PB.last = "sent " .. #P.todo .. " wire(s)"
                 say(PB.last)
