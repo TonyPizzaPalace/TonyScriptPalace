@@ -11370,12 +11370,6 @@ local function buildWorldPage()
                 set = function(v) SP.setNoclip(v); toast(v and (SP.noclipProtected() and "Noclip on." or "Noclip on, but this executor has no getconnections, so the game's own listeners stay attached.") or "Noclip off, collisions restored.", "info") end },
             { t = "readout", text = "Body Parts Affected", get = function() return tostring(SP.noclipCount()) end },
             { t = "readout", text = "Game Listeners Disconnected", get = function() return SP.noclipProtected() and tostring(SP.noclipStripped()) or "No getconnections" end },
-            { t = "text", text = "Power Boxes (the Rewire experiment): when a power box opens, its wiring puzzle is solved for you. Instant sends every wire a moment after the panel opens; Auto does it paced, about one wire every half second, like somebody doing it. Off leaves it to you. If the game's panel ever does not look like what this expects, the console says what it saw ([TSP/PowerBox] lines)." },
-            { t = "dropdown", text = "Power Boxes", get = function() return SP.powerBoxMode() end,
-                options = function() return { "Off", "Auto", "Instant" } end,
-                set = function(o) SP.setPowerBoxMode(o) end },
-            { t = "readout", text = "Power Boxes Solved", get = function() return tostring(SP.pbx.handled) end },
-            { t = "readout", text = "Last Power Box", get = function() return SP.pbx.last end },
         } },
         { title = "Fullbright", controls = {
             { t = "text", text = "Lights up the whole map: raises the ambient light, turns shadows off and pushes the fog so far back you'll never see it. The room's own lights aren't touched, everything just gets easy to see. Turning it off puts back whatever the game had."},
@@ -11548,6 +11542,14 @@ Twisted's Kill Radius: triggers when any Twisted is within its own kill radius p
             { head("Auto Run (Treadmill Machines)") }, autoRun,
             { head("Instant Calibration Success") }, instantCal,
             { head("Chase Safety") }, chaseSafetyControls()) },
+        { title = "Power Boxes", controls = {
+            { t = "text", text = "Power Boxes (the Rewire experiment): when a power box opens, its wiring puzzle is solved for you. Instant sends every wire a moment after the panel opens; Auto does it paced, about one wire every half second, like somebody doing it. Off leaves it to you. If the game's panel ever does not look like what this expects, the console says what it saw ([TSP/PowerBox] lines)." },
+            { t = "dropdown", text = "Power Boxes", get = function() return SP.powerBoxMode() end,
+                options = function() return { "Off", "Auto", "Instant" } end,
+                set = function(o) SP.setPowerBoxMode(o) end },
+            { t = "readout", text = "Power Boxes Solved", get = function() return tostring(SP.pbx.handled) end },
+            { t = "readout", text = "Last Power Box", get = function() return SP.pbx.last end },
+        } },
         { title = "Movement", controls = walkToElevatorControls() },
         { title = "Ability", controls = (function()
             local A = Auto.Ability
