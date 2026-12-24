@@ -3271,6 +3271,189 @@ do
     function SP.noclipCount() local n = 0; for _ in pairs(nc.parts) do n += 1 end; return n end
     function SP.noclipStripped() return nc.stripped end
     function SP.noclipProtected() return getconnections ~= nil end
+    do
+        -- POWER BOXES (Rewire experiment). The game opens a panel for a power box with a "PowerBoxes" Signal event ("Open", payload) and the panel is a wire-routing grid:
+        -- connect every pair of terminals with a path of neighbouring cells (no crossing, not through the red / blocked cells). The client reports each finished wire to
+        -- the server with  RemoteEvent:FireServer("PowerBoxWire", session, pair, cells)  (the same RemoteEvent the Unstuck button uses). So the puzzle is solved here and the
+        -- wires are sent straight away, instead of dragging them by hand. Modes: "Instant" (a moment after the panel opens, every wire at once) and "Auto" (paced
+        -- like somebody doing it: a short wait, then one wire about every half second). "Off" does nothing.
+        -- This was written from the game's client code, not from a live Rewire floor, so everything it assumes about the payload is checked, and when something does not
+        -- fit it prints what it saw ([PowerBox] lines in the console) instead of guessing.
+        local function makePowerBoxes(getMode, tag, isAlive)
+            local RS = game:GetService("ReplicatedStorage")
+            local LPp = game:GetService("Players").LocalPlayer
+            local PB = { handled = 0, failed = 0, busy = false, last = "nothing yet" }
+            local function say(...) print("[" .. tag .. "/PowerBox]", ...) end
+            local function send(...)
+                local su = RS:FindFirstChild("SharedUtils")
+                local net = su and su:FindFirstChild("Network")
+                local ev = net and net:FindFirstChild("RemoteEvent")
+                if not (ev and ev:IsA("RemoteEvent")) then return false end
+                local a = table.pack(...)
+                return pcall(function() ev:FireServer(table.unpack(a, 1, a.n)) end)
+            end
+            function PB.dump(data)           -- what the payload looked like, two levels deep, for when it does not fit
+                local function show(t, pre, depth)
+                    if type(t) ~= "table" then return end
+                    local n = 0
+                    for k, v in pairs(t) do
+                        n += 1
+                        if n > 14 then say(pre .. "...") break end
+                        if type(v) == "table" then
+                            local c = 0; for _ in pairs(v) do c += 1 end
+                            say(pre .. tostring(k) .. " = table(" .. c .. ")")
+                            if depth > 0 then show(v, pre .. "  ", depth - 1) end
+                        else say(pre .. tostring(k) .. " = " .. tostring(v)) end
+                    end
+                end
+                show(data, "  ", 2)
+            end
+            local function cellList(t)       -- a list of numbers, or a set {[n]=true}: -> array of numbers (nil when it is neither)
+                if type(t) ~= "table" then return nil end
+                local out = {}
+                for k, v in pairs(t) do
+                    if type(v) == "number" then out[#out + 1] = v
+                    elseif v == true and type(k) == "number" then out[#out + 1] = k
+                    elseif type(v) == "table" then return nil end
+                end
+                return out
+            end
+            local function parse(data)
+                local puz = type(data.puzzle) == "table" and data.puzzle or data
+                local cols = puz.cols or puz.width or puz.w
+                local rows = puz.rows or puz.height or puz.h
+                if type(cols) ~= "number" or type(rows) ~= "number" or type(puz.pairs) ~= "table" then return nil, "no cols / rows / pairs in the puzzle" end
+                local blockedRaw
+                for _, k in ipairs({ "red", "blocked", "walls", "obstacles", "holes", "dead" }) do
+                    if type(puz[k]) == "table" then blockedRaw = cellList(puz[k]); if blockedRaw then break end end
+                end
+                blockedRaw = blockedRaw or {}
+                local nums, zero, maxv = {}, false, 0
+                for _, p in ipairs(puz.pairs) do
+                    if type(p) ~= "table" or type(p.a) ~= "number" or type(p.b) ~= "number" then return nil, "a pair is not {a = cell, b = cell}" end
+                    nums[#nums + 1] = p.a; nums[#nums + 1] = p.b
+                end
+                for _, v in ipairs(blockedRaw) do nums[#nums + 1] = v end
+                for _, v in ipairs(nums) do if v == 0 then zero = true end; maxv = math.max(maxv, v) end
+                local base = (not zero and maxv >= cols * rows) and 1 or 0       -- cells are numbered from 0 (the client does cell % cols), unless nothing is 0 and the top one is cols * rows
+                local blocked, used, done = {}, {}, {}
+                for _, v in ipairs(blockedRaw) do blocked[v - base] = true end
+                for _, d in ipairs(type(data.done) == "table" and data.done or {}) do
+                    if type(d) == "table" and type(d.pair) == "number" then
+                        done[d.pair] = true
+                        for _, c in ipairs(type(d.cells) == "table" and d.cells or {}) do if type(c) == "number" then used[c - base] = true end end
+                    end
+                end
+                local todo = {}
+                for i, p in ipairs(puz.pairs) do
+                    local id = type(p.id) == "number" and p.id or i
+                    if not done[id] then todo[#todo + 1] = { i = id, a = p.a - base, b = p.b - base } end
+                end
+                return { cols = cols, rows = rows, base = base, blocked = blocked, used = used, todo = todo, session = data.session or data.id }
+            end
+            local function findPath(cols, rows, free, a, b, rnd)       -- a shortest path of free cells from a to b (breadth first; random tie-breaks when rnd)
+                local prev, q, head = { [a] = -1 }, { a }, 1
+                while head <= #q do
+                    local cur = q[head]; head += 1
+                    if cur == b then break end
+                    local c, r = cur % cols, cur // cols
+                    local nb = {}
+                    if c > 0 then nb[#nb + 1] = cur - 1 end
+                    if c < cols - 1 then nb[#nb + 1] = cur + 1 end
+                    if r > 0 then nb[#nb + 1] = cur - cols end
+                    if r < rows - 1 then nb[#nb + 1] = cur + cols end
+                    if rnd then for i = #nb, 2, -1 do local j = math.random(i); nb[i], nb[j] = nb[j], nb[i] end end
+                    for _, n in ipairs(nb) do
+                        if prev[n] == nil and (free[n] or n == b) then prev[n] = cur; q[#q + 1] = n end
+                    end
+                end
+                if prev[b] == nil then return nil end
+                local path, cur = {}, b
+                while cur ~= -1 do table.insert(path, 1, cur); cur = prev[cur] end
+                return path
+            end
+            local function solve(P)          -- one path per pair, none crossing: shortest pairs first, then random orders until it works
+                local total = P.cols * P.rows
+                local function manh(p) return math.abs(p.a % P.cols - p.b % P.cols) + math.abs(p.a // P.cols - p.b // P.cols) end
+                for attempt = 1, 800 do
+                    local free = {}
+                    for i = 0, total - 1 do free[i] = not P.blocked[i] and not P.used[i] end
+                    for _, p in ipairs(P.todo) do free[p.a] = false; free[p.b] = false end       -- a terminal belongs to its own wire only
+                    local order = table.clone(P.todo)
+                    if attempt == 1 then table.sort(order, function(x, y) return manh(x) < manh(y) end)
+                    else for i = #order, 2, -1 do local j = math.random(i); order[i], order[j] = order[j], order[i] end end
+                    local out, ok = {}, true
+                    for _, p in ipairs(order) do
+                        local path = findPath(P.cols, P.rows, free, p.a, p.b, attempt > 1)
+                        if not path then ok = false; break end
+                        for _, c in ipairs(path) do free[c] = false end
+                        out[p.i] = path
+                    end
+                    if ok then return out end
+                end
+            end
+            function PB.complete(data, mode)
+                local instant = mode == "Instant"
+                PB.busy = true
+                local P, err = parse(data)
+                if not P then
+                    PB.failed += 1; PB.last = "could not read the puzzle: " .. tostring(err)
+                    say(PB.last); PB.dump(data); PB.busy = false; return
+                end
+                if not P.session then PB.failed += 1; PB.last = "no session id in the payload"; say(PB.last); PB.dump(data); PB.busy = false; return end
+                task.wait(instant and 0.3 or 0.8)                 -- the game's own panel acknowledges the box on its first frame; let it
+                local paths = solve(P)
+                if not paths then
+                    PB.failed += 1; PB.last = "no solution found for a " .. P.cols .. "x" .. P.rows .. " board"
+                    say(PB.last); PB.dump(data); PB.busy = false; return
+                end
+                for _, p in ipairs(P.todo) do
+                    local cells = {}
+                    for k, c in ipairs(paths[p.i]) do cells[k] = c + P.base end
+                    send("PowerBoxWire", P.session, p.i, cells)
+                    task.wait(instant and 0.03 or 0.5)
+                end
+                PB.handled += 1; PB.last = "sent " .. #P.todo .. " wire(s)"
+                say(PB.last)
+                task.wait(instant and 0.4 or 0.9)
+                local pg = LPp:FindFirstChild("PlayerGui")
+                local gui = pg and pg:FindFirstChild("PowerBoxesClient")
+                local sig = gui and gui:FindFirstChild("Signal")
+                if sig and firesignal then pcall(firesignal, sig.OnClientEvent, "Close", { session = P.session }) end       -- close my copy of the panel the way the game would
+                PB.busy = false
+            end
+            local conn, hooked
+            task.spawn(function()
+                while isAlive() do
+                    pcall(function()
+                        local pg = LPp:FindFirstChild("PlayerGui")
+                        local gui = pg and pg:FindFirstChild("PowerBoxesClient")
+                        local sig = gui and gui:FindFirstChild("Signal")
+                        if sig and sig ~= hooked and sig:IsA("RemoteEvent") then
+                            if conn then conn:Disconnect() end
+                            hooked = sig
+                            conn = sig.OnClientEvent:Connect(function(action, data)
+                                if action ~= "Open" or type(data) ~= "table" then return end
+                                local mode = getMode()
+                                if mode ~= "Instant" and mode ~= "Auto" then return end
+                                task.spawn(function()
+                                    local ok, e = pcall(PB.complete, data, mode)
+                                    if not ok then PB.failed += 1; PB.busy = false; PB.last = "error: " .. tostring(e); say(PB.last) end
+                                end)
+                            end)
+                        end
+                    end)
+                    task.wait(1)
+                end
+                if conn then conn:Disconnect() end
+            end)
+            return PB
+        end
+        local pbMode = "Off"
+        SP.pbx = makePowerBoxes(function() return pbMode end, "TSP", function() return alive end)
+        function SP.powerBoxMode() return pbMode end
+        function SP.setPowerBoxMode(m) pbMode = (m == "Instant" or m == "Auto") and m or "Off" end
+    end
 
     ------------------------------------------------------------------
     -- FAKE BLACKOUT (World tab). Copies what a real blackout does, read from a live one:
@@ -9496,6 +9679,7 @@ UI.hints = {
     ["Run Speed (Units Added)/Odd Floors"] = "Extra run speed, odd floors only.",
     ["Run Speed (Units Added)/Even Floors"] = "Extra run speed, even floors only.",
     -- World
+    ["Power Boxes"] = "Solves the wiring puzzle of a power box (Rewire experiment) as soon as it opens. Instant sends every wire at once, Auto spaces them out. Off leaves it to you.",
     ["Noclip"] = "Walk through walls. Turns off collision on your own body, after disconnecting the game's CanCollide, CanQuery and CanTouch listeners on it. You still stand on floors, and everything goes back to normal when you turn it off.",
     -- Automation
     ["Default Machines"] = "Taps the standard skill check for you.",
@@ -11186,6 +11370,12 @@ local function buildWorldPage()
                 set = function(v) SP.setNoclip(v); toast(v and (SP.noclipProtected() and "Noclip on." or "Noclip on, but this executor has no getconnections, so the game's own listeners stay attached.") or "Noclip off, collisions restored.", "info") end },
             { t = "readout", text = "Body Parts Affected", get = function() return tostring(SP.noclipCount()) end },
             { t = "readout", text = "Game Listeners Disconnected", get = function() return SP.noclipProtected() and tostring(SP.noclipStripped()) or "No getconnections" end },
+            { t = "text", text = "Power Boxes (the Rewire experiment): when a power box opens, its wiring puzzle is solved for you. Instant sends every wire a moment after the panel opens; Auto does it paced, about one wire every half second, like somebody doing it. Off leaves it to you. If the game's panel ever does not look like what this expects, the console says what it saw ([TSP/PowerBox] lines)." },
+            { t = "dropdown", text = "Power Boxes", get = function() return SP.powerBoxMode() end,
+                options = function() return { "Off", "Auto", "Instant" } end,
+                set = function(o) SP.setPowerBoxMode(o) end },
+            { t = "readout", text = "Power Boxes Solved", get = function() return tostring(SP.pbx.handled) end },
+            { t = "readout", text = "Last Power Box", get = function() return SP.pbx.last end },
         } },
         { title = "Fullbright", controls = {
             { t = "text", text = "Lights up the whole map: raises the ambient light, turns shadows off and pushes the fog so far back you'll never see it. The room's own lights aren't touched, everything just gets easy to see. Turning it off puts back whatever the game had."},
@@ -11656,10 +11846,11 @@ Twisted's Kill Radius: triggers when any Twisted is within its own kill radius p
 end
 
 Features.world = {
-    serialize = function() return { FullbrightLevel = SP.fullbrightLevel() } end,        -- the Noclip and Fullbright switches are saved by the "switches" entry
+    serialize = function() return { FullbrightLevel = SP.fullbrightLevel(), PowerBoxMode = SP.powerBoxMode() } end,        -- the Noclip and Fullbright switches are saved by the "switches" entry
     apply = function(data)
         if type(data) ~= "table" then return end
         if type(data.FullbrightLevel) == "number" then SP.setFullbrightLevel(data.FullbrightLevel) end
+        if type(data.PowerBoxMode) == "string" then SP.setPowerBoxMode(data.PowerBoxMode) end
     end,
 }
 
